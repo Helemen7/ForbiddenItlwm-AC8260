@@ -524,7 +524,7 @@ struct iwm_awdl_state {
     bool sta_active;
     bool sta_mimo2;
     bool ht_disabled;
-    bool vht_disabled;
+    bool te_polite_unsupported;
     bool quota_wanted;
     bool quota_active;
     bool quota_high;

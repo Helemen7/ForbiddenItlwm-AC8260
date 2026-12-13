@@ -2593,7 +2593,8 @@ iwm_run(struct iwm_softc *sc)
         return err;
     }
     
-    err = iwm_sf_config(sc, IWM_SF_FULL_ON);
+    // Single-BSS Smart FIFO (IWM_SF_FULL_ON) is invalid with >1 active MAC (matches Linux iwlwifi sf.c).
+    err = iwm_sf_config(sc, sc->sc_awdl.enabled ? IWM_SF_INIT_OFF : IWM_SF_FULL_ON);
     if (err) {
         XYLog("%s: could not set sf full on (error %d)\n",
               DEVNAME(sc), err);

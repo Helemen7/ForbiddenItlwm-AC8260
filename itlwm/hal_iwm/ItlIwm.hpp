@@ -464,7 +464,7 @@ public:
     void   iwm_awdl_note_sta_bmiss(struct iwm_softc *, uint32_t);
     void   iwm_awdl_teardown_context(struct iwm_softc *);
     int    iwm_awdl_phy_ctxt(struct iwm_softc *, struct iwm_phy_ctxt *, uint8_t, uint32_t, bool);
-    int    iwm_awdl_start_listen_te(struct iwm_softc *, uint32_t);
+    int    iwm_awdl_start_listen_te(struct iwm_softc *, uint32_t, bool urgent = true);
     void   iwm_awdl_stop_listen_te(struct iwm_softc *);
     int    iwm_awdl_tx_frame(struct iwm_softc *, mbuf_t, uint8_t, bool useDataRate = true);
     void   iwm_awdl_drain_tx(struct iwm_softc *, uint64_t, bool);

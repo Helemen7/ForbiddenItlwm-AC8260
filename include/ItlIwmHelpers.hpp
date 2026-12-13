@@ -159,18 +159,26 @@ constexpr uint8_t awdlVht80BlockStart(uint8_t channel)
     return channel == 149 ? 149 : (channel == 44 ? 36 : 0);
 }
 
+// True when STA Wi-Fi sits on another primary channel inside the same 80 MHz block as AWDL
+// (e.g., STA 157 beside AWDL 149, or STA 36 beside AWDL 44); AWDL must stay 20 MHz to avoid overlap.
+constexpr bool awdlOverlapsSta80MHzBlock(uint8_t awdlChannel, uint8_t staChannel)
+{
+    const uint8_t start = awdlVht80BlockStart(awdlChannel);
+    return start != 0 && staChannel != 0 && staChannel != awdlChannel &&
+           staChannel >= start && staChannel <= static_cast<uint8_t>(start + 12U);
+}
+
 struct AwdlCoexWindow {
     uint32_t listenDurationTU;
     uint32_t tickIntervalMs;
 };
 
-// Encodes Intel 8000-series (hal_iwm) rate_n_flags for unicast AWDL Data frames:
+// Encodes Intel 8000-series (hal_iwm) rate_n_flags for unicast AWDL Data frames (strictly 20 MHz
+// to match IWM_STA_FLG_FAT_EN_20MHZ on P2P_DEVICE GENERAL_PURPOSE station):
 // 0..3: legacy OFDM 12/24/36/54 Mbps; 4: HT20 1x1 MCS 7 (65 Mbps);
-// 5..8: HT20 2x2 LGI MCS 12..15 (78/104/117/130 Mbps); 9: HT20 2x2 SGI MCS 15 (144 Mbps);
-// 10..14: VHT80 2x2 MCS 4/6/7/8 LGI & MCS 9 SGI (351/526/585/702/866 Mbps) on 80 MHz PHY.
+// 5..8: HT20 2x2 LGI MCS 12..15 (78/104/117/130 Mbps); 9: HT20 2x2 SGI MCS 15 (144 Mbps).
 inline uint32_t awdlRateNFlagsForStep(unsigned step, uint8_t validTxAntMask,
-                                      bool allowHt, bool allowMimo2,
-                                      bool allowVht80 = false)
+                                      bool allowHt, bool allowMimo2)
 {
     uint32_t singleAnt = 1U;
     if (validTxAntMask & 1U)
@@ -183,10 +191,8 @@ inline uint32_t awdlRateNFlagsForStep(unsigned step, uint8_t validTxAntMask,
     const bool hasDualAnt = (validTxAntMask & 0x3U) == 0x3U;
     if (!allowHt && step > 3U)
         step = 3U;
-    if ((!allowVht80 || !allowMimo2 || !hasDualAnt) && step > 9U)
+    if (step > 9U)
         step = 9U;
-    if (step > 14U)
-        step = 14U;
 
     // Legacy OFDM PLCP codes from itlwm/hal_iwm/rs.h (12M=5, 24M=9, 36M=11, 54M=3).
     static const uint32_t kOfdmPlcp[4] = {5U, 9U, 11U, 3U};
@@ -200,22 +206,15 @@ inline uint32_t awdlRateNFlagsForStep(unsigned step, uint8_t validTxAntMask,
         const uint32_t mcs = step + 7U; // steps 5..8 -> HT MIMO2 LGI MCS 12..15 (78..130 Mbps)
         return (1U << 8) | mcs | (0x3U << 14);
     }
-    if (step == 9U)
-        return (1U << 8) | (1U << 13) | 15U | (0x3U << 14); // HT MIMO2 SGI MCS 15 (144 Mbps)
-
-    // VHT 80 MHz 2x2 MIMO (RATE_MCS_VHT_MSK=1<<26, CHAN_WIDTH_80=2<<11, NSS2=1<<4, ANT_AB=3<<14).
-    static const uint32_t kVht80Mcs[5] = {4U, 6U, 7U, 8U, 9U};
-    const uint32_t sgi = (step == 14U) ? (1U << 13) : 0U;
-    return (1U << 26) | (2U << 11) | sgi | (1U << 4) | kVht80Mcs[step - 10U] | (0x3U << 14);
+    return (1U << 8) | (1U << 13) | 15U | (0x3U << 14); // HT MIMO2 SGI MCS 15 (144 Mbps)
 }
 
 inline unsigned awdlRateMbpsForStep(unsigned step)
 {
-    static const unsigned kMbps[15] = {
-        12U, 24U, 36U, 54U, 65U, 78U, 104U, 117U, 130U, 144U,
-        351U, 526U, 585U, 702U, 866U
+    static const unsigned kMbps[10] = {
+        12U, 24U, 36U, 54U, 65U, 78U, 104U, 117U, 130U, 144U
     };
-    return kMbps[step > 14U ? 14U : step];
+    return kMbps[step > 9U ? 9U : step];
 }
 
 // Tracks real bulk file-transfer bursts (>= 16 data frames within 1 s) so discovery mDNS frames
@@ -238,8 +237,8 @@ inline bool isBulkTransferActive(uint64_t lastBulkUS, uint64_t nowUS)
     return lastBulkUS != 0 && nowUS >= lastBulkUS && (nowUS - lastBulkUS) < 1200000ULL;
 }
 
-// Conservative time-sharing budget: calm 24 TU / 200 ms while STA is idle, 64 TU / 40 ms on light
-// data, and 80 TU / 24 ms only during verified bulk file transfers (still < 100 TU beacon interval).
+// Conservative time-sharing budget: calm 20 TU / 280 ms while STA is idle, 64 TU / 40 ms on light
+// data, and 72 TU / 28 ms during verified bulk file transfers (leaves >= 28 ms STA breather).
 inline AwdlCoexWindow computeAwdlWindow(bool staAssociated, uint32_t overrideDurationTU,
                                         bool dataActive = false, bool bulkActive = false)
 {
@@ -247,13 +246,13 @@ inline AwdlCoexWindow computeAwdlWindow(bool staAssociated, uint32_t overrideDur
     if (overrideDurationTU >= 16 && overrideDurationTU <= 100) {
         w.listenDurationTU = overrideDurationTU;
     } else if (bulkActive) {
-        w.listenDurationTU = 80;
+        w.listenDurationTU = 72;
     } else if (dataActive) {
         w.listenDurationTU = 64;
     } else {
-        w.listenDurationTU = staAssociated ? 24 : 48;
+        w.listenDurationTU = staAssociated ? 20 : 48;
     }
-    w.tickIntervalMs = bulkActive ? 24 : (dataActive ? 40 : (staAssociated ? 200 : 80));
+    w.tickIntervalMs = bulkActive ? 28 : (dataActive ? 40 : (staAssociated ? 280 : 80));
     return w;
 }
 
