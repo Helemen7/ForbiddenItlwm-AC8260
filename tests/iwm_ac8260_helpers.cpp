@@ -106,16 +106,18 @@ int main()
         assert(!awdlOverlapsSta80MHzBlock(6, 11));
 
         const AwdlCoexWindow idle = computeAwdlWindow(false, 0);
-        const AwdlCoexWindow assoc = computeAwdlWindow(true, 0);
+        const AwdlCoexWindow assocNoPeer = computeAwdlWindow(true, 0);
+        const AwdlCoexWindow assocPeer = computeAwdlWindow(true, 0, false, false, true);
         const AwdlCoexWindow active = computeAwdlWindow(true, 0, true);
         const AwdlCoexWindow bulk = computeAwdlWindow(true, 0, true, true);
         assert(idle.listenDurationTU == 48 && idle.tickIntervalMs == 80);
-        assert(assoc.listenDurationTU == 20 && assoc.tickIntervalMs == 280);
+        assert(assocNoPeer.listenDurationTU == 16 && assocNoPeer.tickIntervalMs == 400);
+        assert(assocPeer.listenDurationTU == 24 && assocPeer.tickIntervalMs == 160);
         assert(active.listenDurationTU == 64 && active.tickIntervalMs == 40);
         assert(bulk.listenDurationTU == 72 && bulk.tickIntervalMs == 28);
         assert(computeAwdlWindow(true, 60, true, true).listenDurationTU == 60);
-        assert(computeAwdlWindow(true, 5).listenDurationTU == 20);
-        assert(computeAwdlWindow(true, 500).listenDurationTU == 20);
+        assert(computeAwdlWindow(true, 5).listenDurationTU == 16);
+        assert(computeAwdlWindow(true, 500).listenDurationTU == 16);
 
         // Bulk transfer detector ignores sparse discovery mDNS (<16 frames/s) and ramps on real bursts.
         uint64_t bWin = 0, bLast = 0;
@@ -127,15 +129,13 @@ int main()
         assert(isBulkTransferActive(bLast, 2399999ULL));
         assert(!isBulkTransferActive(bLast, 2400000ULL));
 
-        // Adaptive TIME_QUOTA split (out of IWM_MAX_QUOTA = 128) & beacon-miss STA yield.
+        // Adaptive TIME_QUOTA split (out of IWM_MAX_QUOTA = 128, always max_duration = 0) & beacon-miss STA yield.
         const AwdlQuotaSplit qOff = computeAwdlQuota(false, false);
         const AwdlQuotaSplit qIdle = computeAwdlQuota(true, false);
         const AwdlQuotaSplit qData = computeAwdlQuota(true, true);
-        const AwdlQuotaSplit qNoDur = computeAwdlQuota(true, false, true);
         assert(qOff.staQuota == 128U && qOff.awdlQuota == 0U && qOff.awdlMaxDurationTU == 0U);
-        assert(qIdle.staQuota == 104U && qIdle.awdlQuota == 24U && qIdle.staQuota + qIdle.awdlQuota == 128U && qIdle.awdlMaxDurationTU == 32U);
-        assert(qData.staQuota == 64U && qData.awdlQuota == 64U && qData.staQuota + qData.awdlQuota == 128U && qData.awdlMaxDurationTU == 64U);
-        assert(qNoDur.staQuota == 104U && qNoDur.awdlQuota == 24U && qNoDur.awdlMaxDurationTU == 0U);
+        assert(qIdle.staQuota == 112U && qIdle.awdlQuota == 16U && qIdle.staQuota + qIdle.awdlQuota == 128U && qIdle.awdlMaxDurationTU == 0U);
+        assert(qData.staQuota == 64U && qData.awdlQuota == 64U && qData.staQuota + qData.awdlQuota == 128U && qData.awdlMaxDurationTU == 0U);
         assert(awdlBmissPauseUS(0, 7) == 0ULL);
         assert(awdlBmissPauseUS(2, 7) == 0ULL);
         assert(awdlBmissPauseUS(3, 7) == 2000000ULL);

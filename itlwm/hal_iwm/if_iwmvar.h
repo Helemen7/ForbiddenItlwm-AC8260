@@ -524,11 +524,9 @@ struct iwm_awdl_state {
     bool sta_active;
     bool sta_mimo2;
     bool ht_disabled;
-    bool te_polite_unsupported;
     bool quota_wanted;
     bool quota_active;
     bool quota_high;
-    bool quota_nodur;
     bool quota_failed;
     bool txq_active;
     bool te_active;
@@ -559,6 +557,7 @@ struct iwm_awdl_state {
     uint32_t te_errors;
     uint32_t total_recoveries;
     uint32_t sta_bmiss_pauses;
+    uint32_t fw_errors;
     uint32_t bulk_frames;
     uint32_t tick_count;
     uint32_t rx_action;

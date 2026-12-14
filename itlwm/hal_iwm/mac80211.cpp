@@ -2302,7 +2302,7 @@ iwm_update_quotas(struct iwm_softc *sc, struct iwm_node *in, int running)
     
     const bool useAwdlSplit = (awdlBindingId >= 0 && num_active_macs == 2);
     const ItlIwmAC8260::AwdlQuotaSplit awdlSplit = ItlIwmAC8260::computeAwdlQuota(
-        useAwdlSplit, sc->sc_awdl.quota_high, sc->sc_awdl.quota_nodur);
+        useAwdlSplit, sc->sc_awdl.quota_high);
 
     for (idx = 0, i = 0; i < IWM_MAX_BINDINGS; i++) {
         if (colors[i] < 0)
@@ -2317,7 +2317,7 @@ iwm_update_quotas(struct iwm_softc *sc, struct iwm_node *in, int running)
         } else if (useAwdlSplit) {
             const bool isAwdl = (i == awdlBindingId);
             cmd.quotas[idx].quota = htole32(isAwdl ? awdlSplit.awdlQuota : awdlSplit.staQuota);
-            cmd.quotas[idx].max_duration = htole32(isAwdl ? awdlSplit.awdlMaxDurationTU : 0U);
+            cmd.quotas[idx].max_duration = htole32(0);
         } else {
             cmd.quotas[idx].quota = htole32(quota * n_ifs[i]);
             cmd.quotas[idx].max_duration = htole32(0);
@@ -2329,30 +2329,18 @@ iwm_update_quotas(struct iwm_softc *sc, struct iwm_node *in, int running)
     if (!useAwdlSplit)
         cmd.quotas[0].quota = htole32(le32toh(cmd.quotas[0].quota) + quota_rem);
     
-    auto sendQuotaCmd = [&]() -> int {
-        if (isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_QUOTA_LOW_LATENCY)) {
-            struct iwm_time_quota_cmd cmd_v2;
-            memset(&cmd_v2, 0, sizeof(cmd_v2));
-            for (int k = 0; k < IWM_MAX_BINDINGS; k++) {
-                cmd_v2.quotas[k].id_and_color = cmd.quotas[k].id_and_color;
-                cmd_v2.quotas[k].quota = cmd.quotas[k].quota;
-                cmd_v2.quotas[k].max_duration = cmd.quotas[k].max_duration;
-            }
-            return iwm_send_cmd_pdu(sc, IWM_TIME_QUOTA_CMD, 0, sizeof(cmd_v2), &cmd_v2);
+    if (isset(sc->sc_ucode_api, IWM_UCODE_TLV_API_QUOTA_LOW_LATENCY)) {
+        struct iwm_time_quota_cmd cmd_v2;
+        memset(&cmd_v2, 0, sizeof(cmd_v2));
+        for (i = 0; i < IWM_MAX_BINDINGS; i++) {
+            cmd_v2.quotas[i].id_and_color = cmd.quotas[i].id_and_color;
+            cmd_v2.quotas[i].quota = cmd.quotas[i].quota;
+            cmd_v2.quotas[i].max_duration = cmd.quotas[i].max_duration;
         }
-        return iwm_send_cmd_pdu(sc, IWM_TIME_QUOTA_CMD, 0, sizeof(cmd), &cmd);
-    };
-
-    const int gen = sc->sc_generation;
-    int err = sendQuotaCmd();
-    if (err && useAwdlSplit && awdlSplit.awdlMaxDurationTU > 0 &&
-        gen == sc->sc_generation && !(sc->sc_flags & IWM_FLAG_SHUTDOWN)) {
-        sc->sc_awdl.quota_nodur = true;
-        for (i = 0; i < IWM_MAX_BINDINGS; i++)
-            cmd.quotas[i].max_duration = htole32(0);
-        err = sendQuotaCmd();
+        return iwm_send_cmd_pdu(sc, IWM_TIME_QUOTA_CMD, 0, sizeof(cmd_v2), &cmd_v2);
     }
-    return err;
+    
+    return iwm_send_cmd_pdu(sc, IWM_TIME_QUOTA_CMD, 0, sizeof(cmd), &cmd);
 }
 
 int ItlIwm::
@@ -2593,8 +2581,7 @@ iwm_run(struct iwm_softc *sc)
         return err;
     }
     
-    // Single-BSS Smart FIFO (IWM_SF_FULL_ON) is invalid with >1 active MAC (matches Linux iwlwifi sf.c).
-    err = iwm_sf_config(sc, sc->sc_awdl.enabled ? IWM_SF_INIT_OFF : IWM_SF_FULL_ON);
+    err = iwm_sf_config(sc, IWM_SF_FULL_ON);
     if (err) {
         XYLog("%s: could not set sf full on (error %d)\n",
               DEVNAME(sc), err);
@@ -2663,7 +2650,7 @@ iwm_run(struct iwm_softc *sc)
     
     iwm_toggle_tx_ant(sc, &sc->sc_mgmt_last_antenna_idx);
     if (sc->sc_awdl.enabled)
-        iwm_awdl_pause_for_sta(sc, 2000000ULL);
+        iwm_awdl_pause_for_sta(sc, 3000000ULL);
     
     return 0;
 }
@@ -4357,6 +4344,7 @@ iwm_intr(OSObject *arg, IOInterruptEventSource* sender, int count)
         
         XYLog("%s: fatal firmware error\n", DEVNAME(sc));
         sc->sc_fw_err = true;
+        ++sc->sc_awdl.fw_errors;
         if ((sc->sc_flags & IWM_FLAG_SHUTDOWN) == 0)
             task_add(systq, &sc->init_task);
         rv = 1;
@@ -4469,6 +4457,7 @@ iwm_intr_msix(OSObject *object, IOInterruptEventSource* sender, int count)
         
         XYLog("%s: fatal firmware error\n", DEVNAME(sc));
         sc->sc_fw_err = true;
+        ++sc->sc_awdl.fw_errors;
         if ((sc->sc_flags & IWM_FLAG_SHUTDOWN) == 0)
             task_add(systq, &sc->init_task);
         return 1;

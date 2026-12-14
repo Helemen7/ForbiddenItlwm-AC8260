@@ -237,10 +237,12 @@ inline bool isBulkTransferActive(uint64_t lastBulkUS, uint64_t nowUS)
     return lastBulkUS != 0 && nowUS >= lastBulkUS && (nowUS - lastBulkUS) < 1200000ULL;
 }
 
-// Conservative time-sharing budget: calm 20 TU / 280 ms while STA is idle, 64 TU / 40 ms on light
-// data, and 72 TU / 28 ms during verified bulk file transfers (leaves >= 28 ms STA breather).
+// Conservative time-sharing budget: ultra-light 16 TU / 400 ms when STA is associated with no peer
+// (only ~4% TE airtime so 2.4 GHz Wi-Fi stays rock-solid), 24 TU / 160 ms when a peer is nearby,
+// 64 TU / 40 ms on light data, and 72 TU / 28 ms during verified bulk file transfers.
 inline AwdlCoexWindow computeAwdlWindow(bool staAssociated, uint32_t overrideDurationTU,
-                                        bool dataActive = false, bool bulkActive = false)
+                                        bool dataActive = false, bool bulkActive = false,
+                                        bool peerRecent = false)
 {
     AwdlCoexWindow w {};
     if (overrideDurationTU >= 16 && overrideDurationTU <= 100) {
@@ -249,10 +251,12 @@ inline AwdlCoexWindow computeAwdlWindow(bool staAssociated, uint32_t overrideDur
         w.listenDurationTU = 72;
     } else if (dataActive) {
         w.listenDurationTU = 64;
+    } else if (staAssociated) {
+        w.listenDurationTU = peerRecent ? 24 : 16;
     } else {
-        w.listenDurationTU = staAssociated ? 20 : 48;
+        w.listenDurationTU = 48;
     }
-    w.tickIntervalMs = bulkActive ? 28 : (dataActive ? 40 : (staAssociated ? 280 : 80));
+    w.tickIntervalMs = bulkActive ? 28 : (dataActive ? 40 : (staAssociated ? (peerRecent ? 160 : 400) : 80));
     return w;
 }
 
@@ -263,15 +267,15 @@ struct AwdlQuotaSplit {
 };
 
 // Static TIME_QUOTA split (out of IWM_MAX_QUOTA = 128) for non-DYNAMIC_QUOTA firmware (iwm-8000C-36).
-// Keeps ~81% STA airtime and caps off-channel residency at 32 TU while idle, expanding to 50/50
-// (64 TU cap) only during active AirDrop transfers so AP beacons stay reliable.
-inline AwdlQuotaSplit computeAwdlQuota(bool awdlActive, bool dataActive, bool noMaxDur = false)
+// Always keeps max_duration = 0 (matches OpenBSD if_iwm and proven v1.3 err=0): 112/16 (~87.5% STA)
+// while idle so 2.4/5 GHz Wi-Fi never drops, expanding to 64/64 only during active peer data transfers.
+inline AwdlQuotaSplit computeAwdlQuota(bool awdlActive, bool dataActive)
 {
     if (!awdlActive)
         return {128U, 0U, 0U};
     if (dataActive)
-        return {64U, 64U, noMaxDur ? 0U : 64U};
-    return {104U, 24U, noMaxDur ? 0U : 32U};
+        return {64U, 64U, 0U};
+    return {112U, 16U, 0U};
 }
 
 // Yields radio back to STA on consecutive missed beacons before net80211 drops the association.
