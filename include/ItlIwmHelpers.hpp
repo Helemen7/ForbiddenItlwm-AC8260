@@ -238,8 +238,8 @@ inline bool isBulkTransferActive(uint64_t lastBulkUS, uint64_t nowUS)
 }
 
 // Conservative time-sharing budget: ultra-light 16 TU / 400 ms when STA is associated with no peer
-// (only ~4% TE airtime so 2.4 GHz Wi-Fi stays rock-solid), 24 TU / 160 ms when a peer is nearby,
-// 64 TU / 40 ms on light data, and 72 TU / 28 ms during verified bulk file transfers.
+// (only ~4% TE airtime so 2.4 GHz Wi-Fi stays rock-solid), 48 TU / 80 ms as soon as a peer is heard
+// so election/mDNS completes cleanly, 64 TU / 40 ms on light data, and 72 TU / 28 ms during bulk.
 inline AwdlCoexWindow computeAwdlWindow(bool staAssociated, uint32_t overrideDurationTU,
                                         bool dataActive = false, bool bulkActive = false,
                                         bool peerRecent = false)
@@ -252,11 +252,11 @@ inline AwdlCoexWindow computeAwdlWindow(bool staAssociated, uint32_t overrideDur
     } else if (dataActive) {
         w.listenDurationTU = 64;
     } else if (staAssociated) {
-        w.listenDurationTU = peerRecent ? 24 : 16;
+        w.listenDurationTU = peerRecent ? 48 : 16;
     } else {
         w.listenDurationTU = 48;
     }
-    w.tickIntervalMs = bulkActive ? 28 : (dataActive ? 40 : (staAssociated ? (peerRecent ? 160 : 400) : 80));
+    w.tickIntervalMs = bulkActive ? 28 : (dataActive ? 40 : (staAssociated ? (peerRecent ? 80 : 400) : 80));
     return w;
 }
 

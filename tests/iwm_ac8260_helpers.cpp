@@ -112,7 +112,7 @@ int main()
         const AwdlCoexWindow bulk = computeAwdlWindow(true, 0, true, true);
         assert(idle.listenDurationTU == 48 && idle.tickIntervalMs == 80);
         assert(assocNoPeer.listenDurationTU == 16 && assocNoPeer.tickIntervalMs == 400);
-        assert(assocPeer.listenDurationTU == 24 && assocPeer.tickIntervalMs == 160);
+        assert(assocPeer.listenDurationTU == 48 && assocPeer.tickIntervalMs == 80);
         assert(active.listenDurationTU == 64 && active.tickIntervalMs == 40);
         assert(bulk.listenDurationTU == 72 && bulk.tickIntervalMs == 28);
         assert(computeAwdlWindow(true, 60, true, true).listenDurationTU == 60);

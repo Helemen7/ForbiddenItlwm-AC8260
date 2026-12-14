@@ -1350,7 +1350,7 @@ iwm_awdl_tick(struct iwm_softc *sc)
 
     static constexpr uint8_t kIwmAwdlMaxConsecErrors = 5;
     const int generation = sc->sc_generation;
-    const uint32_t minAfterGapMs = win.listenDurationTU + (dataActive ? 28U : (staAssociated ? (peerRecent ? 120U : 280U) : 20U));
+    const uint32_t minAfterGapMs = win.listenDurationTU + (dataActive ? 28U : (staAssociated ? (peerRecent ? 32U : 280U) : 20U));
     const bool hasPeerTiming = iwmAwdlPeerSched.timingUsable(nowUS, true);
     const bool inAwStart = hasPeerTiming && iwmAwdlPeerSched.inPresentAwStart(nowUS, 12000ULL, true);
     const uint64_t aheadNowUS = hasPeerTiming ? iwmAwdlPeerSched.usUntilPresentAw(nowUS, true) : 0;
@@ -1411,8 +1411,8 @@ iwm_awdl_tick(struct iwm_softc *sc)
 
     const bool holdHighQuota = a.last_data_us != 0 && nowUS >= a.last_data_us &&
                                (nowUS - a.last_data_us) < 2000000ULL;
-    // Stay at lightweight 112/16 (~87.5% STA) whenever no real peer data transfer is active.
-    const bool wantHighQuota = bulkActive || (peerRecent && (dataActive || holdHighQuota));
+    // Stay at lightweight 112/16 (~87.5% STA) while idle, and boost to 64/64 as soon as any AWDL peer is heard.
+    const bool wantHighQuota = bulkActive || peerRecent || dataActive || holdHighQuota;
 
     if (!busy && wantAwdl && !a.te_active && !unstuck) {
         bool stepFailed = false;
