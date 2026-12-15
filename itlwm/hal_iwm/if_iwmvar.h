@@ -570,6 +570,7 @@ struct iwm_awdl_state {
     uint64_t te_started_us;
     uint64_t last_te_end_us;
     uint64_t last_data_us;
+    uint64_t last_tx_req_us;
     uint64_t bulk_window_us;
     uint64_t last_bulk_us;
     uint64_t last_peer_us;

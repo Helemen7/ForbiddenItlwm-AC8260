@@ -468,7 +468,7 @@ public:
     void   iwm_awdl_stop_listen_te(struct iwm_softc *);
     int    iwm_awdl_tx_frame(struct iwm_softc *, mbuf_t, uint8_t, bool useDataRate = true);
     void   iwm_awdl_drain_tx(struct iwm_softc *, uint64_t, bool);
-    void   iwm_awdl_kick_reply_te(struct iwm_softc *, uint64_t);
+    void   iwm_awdl_kick_reply_te(struct iwm_softc *, uint64_t, bool isData = false);
     void   iwm_awdl_update_election(struct iwm_softc *, uint64_t);
     void   iwm_awdl_tx_complete(struct iwm_softc *, bool, int, bool);
     void   iwm_awdl_on_tx_done(struct iwm_softc *);

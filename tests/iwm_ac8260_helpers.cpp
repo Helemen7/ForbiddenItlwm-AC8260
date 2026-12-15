@@ -106,13 +106,15 @@ int main()
         assert(!awdlOverlapsSta80MHzBlock(6, 11));
 
         const AwdlCoexWindow idle = computeAwdlWindow(false, 0);
-        const AwdlCoexWindow assocNoPeer = computeAwdlWindow(true, 0);
-        const AwdlCoexWindow assocPeer = computeAwdlWindow(true, 0, false, false, true);
+        const AwdlCoexWindow assocIdle = computeAwdlWindow(true, 0);
+        const AwdlCoexWindow assocTx = computeAwdlWindow(true, 0, false, false, false, true);
+        const AwdlCoexWindow assocHandshake = computeAwdlWindow(true, 0, false, false, true, true);
         const AwdlCoexWindow active = computeAwdlWindow(true, 0, true);
         const AwdlCoexWindow bulk = computeAwdlWindow(true, 0, true, true);
         assert(idle.listenDurationTU == 48 && idle.tickIntervalMs == 80);
-        assert(assocNoPeer.listenDurationTU == 16 && assocNoPeer.tickIntervalMs == 400);
-        assert(assocPeer.listenDurationTU == 48 && assocPeer.tickIntervalMs == 80);
+        assert(assocIdle.listenDurationTU == 16 && assocIdle.tickIntervalMs == 500);
+        assert(assocTx.listenDurationTU == 32 && assocTx.tickIntervalMs == 120);
+        assert(assocHandshake.listenDurationTU == 48 && assocHandshake.tickIntervalMs == 80);
         assert(active.listenDurationTU == 64 && active.tickIntervalMs == 40);
         assert(bulk.listenDurationTU == 72 && bulk.tickIntervalMs == 28);
         assert(computeAwdlWindow(true, 60, true, true).listenDurationTU == 60);
@@ -134,7 +136,7 @@ int main()
         const AwdlQuotaSplit qIdle = computeAwdlQuota(true, false);
         const AwdlQuotaSplit qData = computeAwdlQuota(true, true);
         assert(qOff.staQuota == 128U && qOff.awdlQuota == 0U && qOff.awdlMaxDurationTU == 0U);
-        assert(qIdle.staQuota == 112U && qIdle.awdlQuota == 16U && qIdle.staQuota + qIdle.awdlQuota == 128U && qIdle.awdlMaxDurationTU == 0U);
+        assert(qIdle.staQuota == 128U && qIdle.awdlQuota == 0U && qIdle.awdlMaxDurationTU == 0U);
         assert(qData.staQuota == 64U && qData.awdlQuota == 64U && qData.staQuota + qData.awdlQuota == 128U && qData.awdlMaxDurationTU == 0U);
         assert(awdlBmissPauseUS(0, 7) == 0ULL);
         assert(awdlBmissPauseUS(2, 7) == 0ULL);
@@ -225,10 +227,11 @@ int main()
     assert(isTeStuck(true, 1000000ULL, 2000001ULL));
     assert(!isTeStuck(true, 2000000ULL, 1500000ULL)); // clock rollback guard
 
-    // Fast reply TE kick when peer frame arrives outside an active TE, with STA cooldown protection.
+    // Fast reply TE kick when peer frame arrives outside an active TE, suppressing background beacons on STA.
     {
         ReplyTeKickInput base = {true, false, false, false, true, true, false, false, 100000ULL, 0ULL, 0ULL, true, false};
-        assert(shouldKickReplyTe(base));
+        // Background beacons while STA is associated must never kick reply TEs.
+        assert(!shouldKickReplyTe(base));
 
         ReplyTeKickInput blocked = base;
         blocked.fromPeer = false; blocked.hasQueuedTx = true; assert(!shouldKickReplyTe(blocked));
@@ -237,19 +240,7 @@ int main()
         blocked = base; blocked.kickPending = true; blocked.hasQueuedTx = true; assert(!shouldKickReplyTe(blocked));
         blocked = base; blocked.radioBusy = true; blocked.hasQueuedTx = true; assert(!shouldKickReplyTe(blocked));
 
-        // Idle sync reply while STA is associated waits 180 ms after TE end and 120 ms between syncs.
-        ReplyTeKickInput syncWait = base;
-        syncWait.lastTeEndUS = 100000ULL;
-        syncWait.nowUS = 250000ULL;
-        assert(!shouldKickReplyTe(syncWait));
-        syncWait.nowUS = 280000ULL;
-        assert(shouldKickReplyTe(syncWait));
-        syncWait.lastSyncTxUS = 200000ULL;
-        assert(!shouldKickReplyTe(syncWait));
-        syncWait.lastSyncTxUS = 160000ULL;
-        assert(shouldKickReplyTe(syncWait));
-
-        // Urgent MI/UMI sync or unassociated STA uses faster cooldowns.
+        // Urgent MI/UMI sync / Data RX uses fast 16 ms cooldown even while STA is associated.
         ReplyTeKickInput urgentWait = base;
         urgentWait.urgentSync = true;
         urgentWait.lastTeEndUS = 100000ULL;
@@ -259,9 +250,12 @@ int main()
         urgentWait.nowUS = 116000ULL;
         assert(shouldKickReplyTe(urgentWait));
 
+        // Unassociated STA still answers peer frames after 48 ms cooldown.
         ReplyTeKickInput unassoc = base;
         unassoc.staAssociated = false;
         unassoc.lastTeEndUS = 100000ULL;
+        unassoc.nowUS = 147999ULL;
+        assert(!shouldKickReplyTe(unassoc));
         unassoc.nowUS = 148000ULL;
         assert(shouldKickReplyTe(unassoc));
 

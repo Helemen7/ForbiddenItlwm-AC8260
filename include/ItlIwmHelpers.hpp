@@ -119,21 +119,22 @@ struct ReplyTeKickInput {
 };
 
 // Decides whether a peer frame received outside an active TE should schedule a 1 ms reply TE
-// while preserving STA airtime: fast 16 ms during active TX/urgent sync, calm 180 ms when STA is
-// associated and AWDL is idle so peer PSF beacons never starve AP beacons.
+// while preserving STA airtime: fast 16 ms during active AirDrop TX/urgent sync, and suppressed
+// for idle background beacons while STA is associated so nearby Apple devices never starve Wi-Fi.
 inline bool shouldKickReplyTe(const ReplyTeKickInput &in)
 {
     if (!in.fromPeer || in.teActive || in.tePending || in.kickPending ||
         !in.macActive || !in.bindingActive || in.radioBusy)
         return false;
     const bool urgent = in.hasQueuedTx || in.urgentSync;
-    const uint64_t cooldownUS = urgent ? 16000ULL : (in.staAssociated ? 180000ULL : 48000ULL);
+    if (in.staAssociated && !urgent)
+        return false;
+    const uint64_t cooldownUS = urgent ? 16000ULL : 48000ULL;
     if (in.lastTeEndUS > 0 && in.nowUS >= in.lastTeEndUS && (in.nowUS - in.lastTeEndUS) < cooldownUS)
         return false;
     if (urgent)
         return true;
-    const uint64_t syncGapUS = in.staAssociated ? 120000ULL : 14000ULL;
-    return !in.lastSyncTxUS || in.nowUS < in.lastSyncTxUS || (in.nowUS - in.lastSyncTxUS) >= syncGapUS;
+    return !in.lastSyncTxUS || in.nowUS < in.lastSyncTxUS || (in.nowUS - in.lastSyncTxUS) >= 14000ULL;
 }
 
 // Validates and chooses an AWDL social channel (6 on 2.4 GHz, 44 or 149 on 5 GHz).
@@ -237,12 +238,12 @@ inline bool isBulkTransferActive(uint64_t lastBulkUS, uint64_t nowUS)
     return lastBulkUS != 0 && nowUS >= lastBulkUS && (nowUS - lastBulkUS) < 1200000ULL;
 }
 
-// Conservative time-sharing budget: ultra-light 16 TU / 400 ms when STA is associated with no peer
-// (only ~4% TE airtime so 2.4 GHz Wi-Fi stays rock-solid), 48 TU / 80 ms as soon as a peer is heard
-// so election/mDNS completes cleanly, 64 TU / 40 ms on light data, and 72 TU / 28 ms during bulk.
+// Conservative time-sharing budget: ultra-light 16 TU / 500 ms (~3% TE) while STA is idle or only
+// hearing background beacons, 32 TU / 120 ms briefly when macOS initiates AirDrop TX, 48 TU / 80 ms
+// during active peer handshake, 64 TU / 40 ms on light data, and 72 TU / 28 ms during bulk transfers.
 inline AwdlCoexWindow computeAwdlWindow(bool staAssociated, uint32_t overrideDurationTU,
                                         bool dataActive = false, bool bulkActive = false,
-                                        bool peerRecent = false)
+                                        bool handshakeActive = false, bool txRecent = false)
 {
     AwdlCoexWindow w {};
     if (overrideDurationTU >= 16 && overrideDurationTU <= 100) {
@@ -252,11 +253,11 @@ inline AwdlCoexWindow computeAwdlWindow(bool staAssociated, uint32_t overrideDur
     } else if (dataActive) {
         w.listenDurationTU = 64;
     } else if (staAssociated) {
-        w.listenDurationTU = peerRecent ? 48 : 16;
+        w.listenDurationTU = handshakeActive ? 48 : (txRecent ? 32 : 16);
     } else {
         w.listenDurationTU = 48;
     }
-    w.tickIntervalMs = bulkActive ? 28 : (dataActive ? 40 : (staAssociated ? (peerRecent ? 80 : 400) : 80));
+    w.tickIntervalMs = bulkActive ? 28 : (dataActive ? 40 : (staAssociated ? (handshakeActive ? 80 : (txRecent ? 120 : 500)) : 80));
     return w;
 }
 
@@ -267,15 +268,13 @@ struct AwdlQuotaSplit {
 };
 
 // Static TIME_QUOTA split (out of IWM_MAX_QUOTA = 128) for non-DYNAMIC_QUOTA firmware (iwm-8000C-36).
-// Always keeps max_duration = 0 (matches OpenBSD if_iwm and proven v1.3 err=0): 112/16 (~87.5% STA)
-// while idle so 2.4/5 GHz Wi-Fi never drops, expanding to 64/64 only during active peer data transfers.
+// Always keeps max_duration = 0 (matches OpenBSD if_iwm and proven v1.3 err=0): 128/0 (100% STA)
+// while idle or hearing only background beacons, expanding to 64/64 only during active AirDrop.
 inline AwdlQuotaSplit computeAwdlQuota(bool awdlActive, bool dataActive)
 {
-    if (!awdlActive)
+    if (!awdlActive || !dataActive)
         return {128U, 0U, 0U};
-    if (dataActive)
-        return {64U, 64U, 0U};
-    return {112U, 16U, 0U};
+    return {64U, 64U, 0U};
 }
 
 // Yields radio back to STA on consecutive missed beacons before net80211 drops the association.

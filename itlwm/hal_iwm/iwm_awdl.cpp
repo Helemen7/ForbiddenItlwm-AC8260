@@ -660,6 +660,7 @@ iwm_awdl_teardown_context(struct iwm_softc *sc)
     a.te_started_us = 0;
     a.last_te_end_us = 0;
     a.last_data_us = 0;
+    a.last_tx_req_us = 0;
     a.bulk_window_us = 0;
     a.last_bulk_us = 0;
     a.bulk_frames = 0;
@@ -1074,6 +1075,7 @@ iwm_awdl_drain_tx(struct iwm_softc *sc, uint64_t nowUS, bool sendSync)
         mbuf_t dataPkt = NULL;
         if (itlAWDLBuildTransmit(getController(), &dataPkt) != kIOReturnSuccess || !dataPkt)
             break;
+        a.last_tx_req_us = nowUS;
         uint8_t destMac[6] = {};
         const bool haveDest = !mbuf_next(dataPkt) && mbuf_len(dataPkt) >= 10;
         if (haveDest)
@@ -1102,7 +1104,7 @@ iwm_awdl_drain_tx(struct iwm_softc *sc, uint64_t nowUS, bool sendSync)
 }
 
 void ItlIwm::
-iwm_awdl_kick_reply_te(struct iwm_softc *sc, uint64_t nowUS)
+iwm_awdl_kick_reply_te(struct iwm_softc *sc, uint64_t nowUS, bool isData)
 {
 #if defined(ITL_AWDL_NATIVE)
     struct iwm_awdl_state &a = sc->sc_awdl;
@@ -1127,7 +1129,7 @@ iwm_awdl_kick_reply_te(struct iwm_softc *sc, uint64_t nowUS)
     in.lastTeEndUS = a.last_te_end_us;
     in.lastSyncTxUS = a.last_sync_tx_us;
     in.staAssociated = (ic->ic_state == IEEE80211_S_RUN);
-    in.urgentSync = (itlAWDLUmiPending != 0) ||
+    in.urgentSync = isData || (itlAWDLUmiPending != 0) ||
                     (itlAWDLTemplateChangeUS != 0 && itlAWDLTemplateChangeUS > a.last_tpl_us);
     if (ItlIwmAC8260::shouldKickReplyTe(in)) {
         a.reply_kick_pending = true;
@@ -1282,7 +1284,7 @@ iwm_awdl_rx_observe(struct iwm_softc *sc, mbuf_t m, int chanidx, int rssiDbm)
             if (sc->sc_awdl.te_active)
                 iwm_awdl_drain_tx(sc, nowUS, false);
             else
-                iwm_awdl_kick_reply_te(sc, nowUS);
+                iwm_awdl_kick_reply_te(sc, nowUS, true);
         }
 #endif
         mbuf_freem(m);
@@ -1333,13 +1335,18 @@ iwm_awdl_tick(struct iwm_softc *sc)
     const bool hasQueuedTx = false;
     const bool urgentSync = false;
 #endif
+    if (hasQueuedTx || urgentSync)
+        a.last_tx_req_us = nowUS;
     const bool peerRecent = a.peer_known && a.last_peer_us != 0 &&
                             nowUS >= a.last_peer_us && (nowUS - a.last_peer_us) < 10000000ULL;
+    const bool txRecent = a.last_tx_req_us != 0 && nowUS >= a.last_tx_req_us &&
+                          (nowUS - a.last_tx_req_us) < 6000000ULL;
+    const bool handshakeActive = peerRecent && txRecent;
     const bool dataActive = ItlAWDL::dataRecentlyActive(a.last_data_us != 0, nowUS, a.last_data_us);
     const bool bulkActive = ItlIwmAC8260::isBulkTransferActive(a.last_bulk_us, nowUS) ||
-                            (peerRecent && queuedTxCount >= 4U);
+                            (handshakeActive && queuedTxCount >= 4U);
     const ItlIwmAC8260::AwdlCoexWindow win = ItlIwmAC8260::computeAwdlWindow(
-        staAssociated, a.duration_override_tu, dataActive, bulkActive, peerRecent);
+        staAssociated, a.duration_override_tu, dataActive, bulkActive, handshakeActive, txRecent);
 
     // Yield immediately to scans and association handshakes so 2.4/5 GHz STA never stalls.
     const bool busy = (sc->sc_flags & (IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN | IWM_FLAG_TE_ACTIVE)) != 0 ||
@@ -1350,7 +1357,8 @@ iwm_awdl_tick(struct iwm_softc *sc)
 
     static constexpr uint8_t kIwmAwdlMaxConsecErrors = 5;
     const int generation = sc->sc_generation;
-    const uint32_t minAfterGapMs = win.listenDurationTU + (dataActive ? 28U : (staAssociated ? (peerRecent ? 32U : 280U) : 20U));
+    const uint32_t minAfterGapMs = win.listenDurationTU +
+        (dataActive ? 28U : (staAssociated ? (handshakeActive ? 32U : (txRecent ? 88U : 360U)) : 20U));
     const bool hasPeerTiming = iwmAwdlPeerSched.timingUsable(nowUS, true);
     const bool inAwStart = hasPeerTiming && iwmAwdlPeerSched.inPresentAwStart(nowUS, 12000ULL, true);
     const uint64_t aheadNowUS = hasPeerTiming ? iwmAwdlPeerSched.usUntilPresentAw(nowUS, true) : 0;
@@ -1359,7 +1367,7 @@ iwm_awdl_tick(struct iwm_softc *sc)
     const ItlIwmAC8260::AwdlAlignedTick aligned = ItlIwmAC8260::computeAlignedTick(
         hasPeerTiming, inAwStart, aheadNowUS, aheadAfterGapUS, minAfterGapMs, win.tickIntervalMs);
     uint32_t nextTickMs = aligned.delayMs;
-    const uint32_t fastCapMs = (!staAssociated || peerRecent || dataActive) ? 68U : 160U;
+    const uint32_t fastCapMs = (!staAssociated || handshakeActive || dataActive) ? 68U : (txRecent ? 120U : 200U);
     if ((mcastPending || hasQueuedTx || urgentSync) && nextTickMs > fastCapMs)
         nextTickMs = fastCapMs;
 
@@ -1403,16 +1411,17 @@ iwm_awdl_tick(struct iwm_softc *sc)
         return;
     }
 
-    if ((!wantAwdl || !staAssociated) && a.quota_active) {
+    const bool holdHighQuota = a.last_data_us != 0 && nowUS >= a.last_data_us &&
+                               (nowUS - a.last_data_us) < 2000000ULL;
+    // Keep 128/0 (100% STA Wi-Fi) while idle or hearing only background beacons; enable 64/64 only for active AirDrop.
+    const bool wantQuota = staAssociated && wantAwdl &&
+                           (bulkActive || dataActive || holdHighQuota || handshakeActive);
+
+    if (!wantQuota && a.quota_active) {
         iwm_awdl_sync_quota(sc, false, false);
         if (generation != sc->sc_generation || (sc->sc_flags & IWM_FLAG_SHUTDOWN))
             return;
     }
-
-    const bool holdHighQuota = a.last_data_us != 0 && nowUS >= a.last_data_us &&
-                               (nowUS - a.last_data_us) < 2000000ULL;
-    // Stay at lightweight 112/16 (~87.5% STA) while idle, and boost to 64/64 as soon as any AWDL peer is heard.
-    const bool wantHighQuota = bulkActive || peerRecent || dataActive || holdHighQuota;
 
     if (!busy && wantAwdl && !a.te_active && !unstuck) {
         bool stepFailed = false;
@@ -1422,9 +1431,9 @@ iwm_awdl_tick(struct iwm_softc *sc)
         }
         if (generation != sc->sc_generation || (sc->sc_flags & IWM_FLAG_SHUTDOWN))
             return;
-        if (!stepFailed && staAssociated && a.binding_active && a.listener_active && !a.quota_failed &&
-            (!a.quota_active || a.quota_high != wantHighQuota)) {
-            iwm_awdl_sync_quota(sc, true, wantHighQuota);
+        if (!stepFailed && wantQuota && a.binding_active && a.listener_active && !a.quota_failed &&
+            (!a.quota_active || !a.quota_high)) {
+            iwm_awdl_sync_quota(sc, true, true);
             if (generation != sc->sc_generation || (sc->sc_flags & IWM_FLAG_SHUTDOWN))
                 return;
         }
@@ -1558,6 +1567,7 @@ iwm_awdl_on_hw_up(struct iwm_softc *sc)
     sc->sc_awdl.te_started_us = 0;
     sc->sc_awdl.last_te_end_us = 0;
     sc->sc_awdl.last_data_us = 0;
+    sc->sc_awdl.last_tx_req_us = 0;
     sc->sc_awdl.bulk_window_us = 0;
     sc->sc_awdl.last_bulk_us = 0;
     sc->sc_awdl.bulk_frames = 0;
