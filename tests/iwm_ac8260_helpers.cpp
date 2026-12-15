@@ -290,7 +290,7 @@ int main()
         assert(r0.teardown && !r0.disable && r0.delayMs == 5000U);
         assert(r2.teardown && !r2.disable && r2.delayMs == 15000U);
         assert(r4.teardown && !r4.disable && r4.delayMs == 30000U);
-        assert(r8.teardown && r8.disable && r8.delayMs == 0U);
+        assert(r8.teardown && !r8.disable && r8.delayMs == 30000U);
     }
 
     puts("ItlIwmHelpers (AC 8260): MAC in-place, leave-BSS, AWDL coex, TE watchdog/kick, error recovery & classifiers: passed");

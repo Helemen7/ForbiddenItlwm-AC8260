@@ -591,64 +591,11 @@ iwm_awdl_teardown_context(struct iwm_softc *sc)
         timeout_del(&sc->sc_awdl_to);
 
     if (!sc->sc_fw_err && !(sc->sc_flags & (IWM_FLAG_HW_ERR | IWM_FLAG_RFKILL))) {
-        const int gen = sc->sc_generation;
         iwm_awdl_stop_listen_te(sc);
         iwm_awdl_sync_quota(sc, false);
 #if defined(ITL_AWDL_NATIVE)
         (void)itlAWDLServiceTransmit(getController());
 #endif
-        if (gen == sc->sc_generation && !sc->sc_fw_err &&
-            !(sc->sc_flags & (IWM_FLAG_SHUTDOWN | IWM_FLAG_HW_ERR | IWM_FLAG_RFKILL))) {
-            if (a.txq_active && isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_DQA_SUPPORT)) {
-                struct iwm_scd_txq_cfg_cmd qcmd;
-                memset(&qcmd, 0, sizeof(qcmd));
-                qcmd.scd_queue = iwmAwdlTxQueueId(sc);
-                qcmd.enable = IWM_SCD_CFG_DISABLE_QUEUE;
-                qcmd.sta_id = IWM_AWDL_STA_ID;
-                qcmd.tid = IWM_MAX_TID_COUNT;
-                (void)iwm_send_cmd_pdu(sc, IWM_SCD_QUEUE_CFG, IWM_CMD_ASYNC, sizeof(qcmd), &qcmd);
-            }
-            if (a.sta_active) {
-                struct iwm_rm_sta_cmd rcmd;
-                memset(&rcmd, 0, sizeof(rcmd));
-                rcmd.sta_id = IWM_AWDL_STA_ID;
-                (void)iwm_send_cmd_pdu(sc, IWM_REMOVE_STA, IWM_CMD_ASYNC, sizeof(rcmd), &rcmd);
-            }
-            if (a.binding_active) {
-                struct iwm_phy_ctxt *phy = &sc->sc_phyctxt[a.phy_id];
-                struct iwm_binding_cmd bcmd;
-                memset(&bcmd, 0, sizeof(bcmd));
-                bcmd.id_and_color = htole32(IWM_FW_CMD_ID_AND_COLOR(phy->id, phy->color));
-                bcmd.action = htole32(IWM_FW_CTXT_ACTION_REMOVE);
-                bcmd.phy = htole32(IWM_FW_CMD_ID_AND_COLOR(phy->id, phy->color));
-                int idx = 0;
-                if (a.listener_active && idx < IWM_MAX_MACS_IN_BINDING)
-                    bcmd.macs[idx++] = htole32(IWM_FW_CMD_ID_AND_COLOR(IWM_AWDL_LISTENER_MAC_ID, 0));
-                if (idx < IWM_MAX_MACS_IN_BINDING)
-                    bcmd.macs[idx++] = htole32(IWM_FW_CMD_ID_AND_COLOR(a.mac_id, a.mac_color));
-                for (; idx < IWM_MAX_MACS_IN_BINDING; idx++)
-                    bcmd.macs[idx] = htole32(IWM_FW_CTXT_INVALID);
-                const size_t blen = isset(sc->sc_enabled_capa, IWM_UCODE_TLV_CAPA_BINDING_CDB_SUPPORT) ?
-                    sizeof(bcmd) : sizeof(struct iwm_binding_cmd_v1);
-                (void)iwm_send_cmd_pdu(sc, IWM_BINDING_CONTEXT_CMD, IWM_CMD_ASYNC, blen, &bcmd);
-            }
-            if (a.listener_active) {
-                struct iwm_mac_ctx_cmd lcmd;
-                memset(&lcmd, 0, sizeof(lcmd));
-                lcmd.id_and_color = htole32(IWM_FW_CMD_ID_AND_COLOR(IWM_AWDL_LISTENER_MAC_ID, 0));
-                lcmd.action = htole32(IWM_FW_CTXT_ACTION_REMOVE);
-                lcmd.mac_type = htole32(IWM_FW_MAC_TYPE_LISTENER);
-                (void)iwm_send_cmd_pdu(sc, IWM_MAC_CONTEXT_CMD, IWM_CMD_ASYNC, sizeof(lcmd), &lcmd);
-            }
-            if (a.mac_active) {
-                struct iwm_mac_ctx_cmd mcmd;
-                memset(&mcmd, 0, sizeof(mcmd));
-                mcmd.id_and_color = htole32(IWM_FW_CMD_ID_AND_COLOR(a.mac_id, a.mac_color));
-                mcmd.action = htole32(IWM_FW_CTXT_ACTION_REMOVE);
-                mcmd.mac_type = htole32(IWM_FW_MAC_TYPE_P2P_DEVICE);
-                (void)iwm_send_cmd_pdu(sc, IWM_MAC_CONTEXT_CMD, IWM_CMD_ASYNC, sizeof(mcmd), &mcmd);
-            }
-        }
     }
 
     a.te_active = false;
@@ -1469,22 +1416,18 @@ iwm_awdl_tick(struct iwm_softc *sc)
         if (stepFailed) {
             const ItlIwmAC8260::AwdlErrorAction act =
                 ItlIwmAC8260::computeAwdlErrorAction(++a.consec_errors, a.recoveries, kIwmAwdlMaxConsecErrors);
-            if (act.disable) {
-                XYLog("%s: AWDL coex disabled after %u recovery cycles\n",
-                      DEVNAME(sc), static_cast<unsigned>(a.recoveries));
-                a.enabled = false;
-                iwm_awdl_teardown_context(sc);
-                iwm_awdl_publish_diag(sc);
-                return;
-            }
             if (act.teardown) {
-                ++a.recoveries;
+                if (a.recoveries < 255U)
+                    ++a.recoveries;
                 ++a.total_recoveries;
                 a.te_ok_since_rec = 0;
                 a.consec_errors = 0;
-                XYLog("%s: AWDL coex transient errors; tearing down context for %u ms recovery #%u\n",
+                XYLog("%s: AWDL coex transient errors; soft cooldown %u ms #%u\n",
                       DEVNAME(sc), static_cast<unsigned>(act.delayMs), static_cast<unsigned>(a.total_recoveries));
-                iwm_awdl_teardown_context(sc);
+                iwm_awdl_stop_listen_te(sc);
+                iwm_awdl_sync_quota(sc, false, false);
+                if (generation != sc->sc_generation || (sc->sc_flags & IWM_FLAG_SHUTDOWN))
+                    return;
                 a.recover_until_us = iwmAwdlNowUS() + static_cast<uint64_t>(act.delayMs) * 1000ULL;
                 iwm_awdl_publish_diag(sc);
                 if (sc->sc_awdl_to && !(sc->sc_flags & IWM_FLAG_SHUTDOWN))

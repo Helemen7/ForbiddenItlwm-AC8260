@@ -364,10 +364,11 @@ struct AwdlErrorAction {
     uint32_t delayMs;
 };
 
-// Transient firmware TE/context errors back off exponentially instead of burning 5 retries in
-// <200 ms; persistent errors tear down and self-heal on a bounded cooldown before giving up.
+// Transient firmware TE/context errors back off exponentially; persistent errors enter a soft
+// cooldown (stop TE, yield 128/0 quota to STA, keep live FW contexts intact) capped at 30 s
+// instead of tearing down live contexts or permanently disabling AWDL.
 inline AwdlErrorAction computeAwdlErrorAction(uint8_t consecErrors, uint8_t recoveries,
-                                              uint8_t maxConsec = 5U, uint8_t maxRecoveries = 8U)
+                                              uint8_t maxConsec = 5U)
 {
     if (consecErrors == 0)
         return {false, false, 0U};
@@ -376,11 +377,8 @@ inline AwdlErrorAction computeAwdlErrorAction(uint8_t consecErrors, uint8_t reco
         const uint32_t ms = 250U << shift; // 250, 500, 1000, 2000 ms
         return {false, false, ms > 2000U ? 2000U : ms};
     }
-    if (recoveries < maxRecoveries) {
-        const uint32_t cooldownMs = recoveries < 2U ? 5000U : (recoveries < 4U ? 15000U : 30000U);
-        return {true, false, cooldownMs};
-    }
-    return {true, true, 0U};
+    const uint32_t cooldownMs = recoveries < 2U ? 5000U : (recoveries < 4U ? 15000U : 30000U);
+    return {true, false, cooldownMs};
 }
 
 // Computes the DQA TX queue index for management frames on ItlIwm.
