@@ -5,7 +5,7 @@ Pull requests are welcome. This page explains how to make one that can be review
 ## Before you start
 
 - **Look for an issue first.** If one exists, say there that you're working on it. If not, open one that describes the problem, your hardware and your macOS build. For anything larger than a small fix, agree on the approach in the issue before writing much code.
-- **Base your branch on `next-release`.** That's where the next release is put together. `main` only moves when a release is published.
+- **Base your branch on `ac8260-tahoe`.** That is the active development branch of `ForbiddenItlwm-AC8260`.
 
 ## One topic per pull request
 
@@ -63,6 +63,6 @@ If you used an AI assistant, say so and check the result yourself on hardware be
 
 ## Bugs and questions
 
-Ordinary bugs go to [issues](https://github.com/retropineaple/ForbiddenItlwm/issues). Security problems go through private reporting, as described in [SECURITY.md](SECURITY.md).
+Ordinary bugs go to [issues](https://github.com/xSiwy/ForbiddenItlwm-AC8260/issues). Security problems go through private reporting, as described in [SECURITY.md](SECURITY.md).
 
 By contributing, you agree that your contribution is licensed under the licence of the part you change: GPL-2.0 for the Wi-Fi driver ([LICENSE](LICENSE)) and GPL-3.0-only for BTLEAdvFixup ([BTLEAdvFixup/LICENSE](BTLEAdvFixup/LICENSE)).

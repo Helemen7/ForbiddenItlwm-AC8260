@@ -12,7 +12,7 @@ Please **don't open a public issue** for a security problem. Use GitHub's privat
 
 Reports are read and answered as soon as possible. Once a fix is released, the report can be made public with credit, if you want it.
 
-Ordinary bugs (AirDrop not working, slow transfers, Wi-Fi drops) go to the normal [issues](https://github.com/retropineaple/ForbiddenItlwm/issues).
+Ordinary bugs (AirDrop not working, slow transfers, Wi-Fi drops) go to the normal [issues](https://github.com/xSiwy/ForbiddenItlwm-AC8260/issues).
 
 ## Supported versions
 
