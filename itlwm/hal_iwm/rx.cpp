@@ -375,6 +375,11 @@ iwm_rx_mpdu(struct iwm_softc *sc, mbuf_t m, void *pktdata,
         return;
     }
     len = le16toh(rx_res->byte_count);
+    if (len > maxlen - sizeof(*rx_res) - sizeof(uint32_t)) {
+        IC2IFP(ic)->netStat->inputErrors++;
+        mbuf_freem(m);
+        return;
+    }
     if (ic->ic_opmode == IEEE80211_M_MONITOR) {
         /* Allow control frames in monitor mode. */
         if (len < sizeof(struct ieee80211_frame_cts)) {
@@ -384,12 +389,12 @@ iwm_rx_mpdu(struct iwm_softc *sc, mbuf_t m, void *pktdata,
             return;
         }
     } else if (len < sizeof(struct ieee80211_frame)) {
+        if (sc->sc_awdl.enabled &&
+            ItlIwmAC8260::isAwdlPromiscControlShort((const uint8_t *)pktdata + sizeof(*rx_res), len)) {
+            mbuf_freem(m);
+            return;
+        }
         ic->ic_stats.is_rx_tooshort++;
-        IC2IFP(ic)->netStat->inputErrors++;
-        mbuf_freem(m);
-        return;
-    }
-    if (len > maxlen - sizeof(*rx_res) - sizeof(uint32_t)) {
         IC2IFP(ic)->netStat->inputErrors++;
         mbuf_freem(m);
         return;
@@ -413,6 +418,15 @@ iwm_rx_mpdu(struct iwm_softc *sc, mbuf_t m, void *pktdata,
     mbuf_pkthdr_setlen(m, len);
     mbuf_setlen(m, len);
     
+    if (sc->sc_awdl.enabled &&
+        ItlIwmAC8260::isAwdlPromiscForeignProtected(
+            mtod(m, const uint8_t *), len,
+            ic->ic_state == IEEE80211_S_RUN && ic->ic_bss != NULL,
+            ic->ic_bss ? ic->ic_bss->ni_bssid : NULL,
+            ic->ic_myaddr)) {
+        mbuf_freem(m);
+        return;
+    }
     if (iwm_rx_hwdecrypt(sc, m, rx_pkt_status, &rxi)) {
         mbuf_freem(m);
         return;

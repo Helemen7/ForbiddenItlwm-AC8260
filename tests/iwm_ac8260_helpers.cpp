@@ -94,25 +94,27 @@ int main()
         assert(awdlVht80BlockStart(44) == 36);
         assert(awdlVht80BlockStart(6) == 0);
         assert(awdlVht80BlockStart(165) == 0);
-        // 80 MHz overlap guard: different primary in same 80 MHz block must narrow AWDL to 20 MHz.
+        // 80 MHz overlap guard: any STA channel in the same 80 MHz block (including primary 149/44) narrows AWDL to 20 MHz.
         assert(!awdlOverlapsSta80MHzBlock(149, 0));
-        assert(!awdlOverlapsSta80MHzBlock(149, 149));
+        assert(awdlOverlapsSta80MHzBlock(149, 149));
         assert(awdlOverlapsSta80MHzBlock(149, 153));
         assert(awdlOverlapsSta80MHzBlock(149, 157));
         assert(awdlOverlapsSta80MHzBlock(149, 161));
         assert(!awdlOverlapsSta80MHzBlock(149, 36));
         assert(awdlOverlapsSta80MHzBlock(44, 36));
-        assert(!awdlOverlapsSta80MHzBlock(44, 44));
+        assert(awdlOverlapsSta80MHzBlock(44, 44));
         assert(!awdlOverlapsSta80MHzBlock(6, 11));
 
         const AwdlCoexWindow idle = computeAwdlWindow(false, 0);
         const AwdlCoexWindow assocIdle = computeAwdlWindow(true, 0);
-        const AwdlCoexWindow assocTx = computeAwdlWindow(true, 0, false, false, false, true);
-        const AwdlCoexWindow assocHandshake = computeAwdlWindow(true, 0, false, false, true, true);
-        const AwdlCoexWindow active = computeAwdlWindow(true, 0, true);
-        const AwdlCoexWindow bulk = computeAwdlWindow(true, 0, true, true);
+        const AwdlCoexWindow assocWeakIdle = computeAwdlWindow(true, 0, false, false, false, false, true);
+        const AwdlCoexWindow assocTx = computeAwdlWindow(true, 0, false, false, false, true, true);
+        const AwdlCoexWindow assocHandshake = computeAwdlWindow(true, 0, false, false, true, true, true);
+        const AwdlCoexWindow active = computeAwdlWindow(true, 0, true, false, false, false, true);
+        const AwdlCoexWindow bulk = computeAwdlWindow(true, 0, true, true, false, false, true);
         assert(idle.listenDurationTU == 48 && idle.tickIntervalMs == 80);
-        assert(assocIdle.listenDurationTU == 16 && assocIdle.tickIntervalMs == 500);
+        assert(assocIdle.listenDurationTU == 16 && assocIdle.tickIntervalMs == 1000);
+        assert(assocWeakIdle.listenDurationTU == 16 && assocWeakIdle.tickIntervalMs == 1500);
         assert(assocTx.listenDurationTU == 32 && assocTx.tickIntervalMs == 120);
         assert(assocHandshake.listenDurationTU == 48 && assocHandshake.tickIntervalMs == 80);
         assert(active.listenDurationTU == 64 && active.tickIntervalMs == 40);
@@ -213,6 +215,37 @@ int main()
         data[0] = 0x88;
         data[1] = 0x01;
         assert(!isAwdlDataFrame(data, sizeof(data)));
+
+        // AWDL LISTENER promiscuous short control & foreign protected RX filters.
+        uint8_t ctlAck[10] = {0xd4}; // ACK (type=CTL 0x04)
+        uint8_t ctlBa[20] = {0x94};  // BA (type=CTL 0x04)
+        uint8_t shortData[16] = {0x08};
+        assert(isAwdlPromiscControlShort(ctlAck, sizeof(ctlAck)));
+        assert(isAwdlPromiscControlShort(ctlBa, sizeof(ctlBa)));
+        assert(!isAwdlPromiscControlShort(ctlAck, 9));
+        assert(!isAwdlPromiscControlShort(shortData, sizeof(shortData)));
+
+        const uint8_t bssid[6] = {0x30, 0xde, 0x4b, 0x28, 0x6b, 0xca};
+        const uint8_t otherAp[6] = {0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff};
+        const uint8_t myMac[6] = {0x10, 0x20, 0x30, 0x40, 0x50, 0x60};
+        const uint8_t peerMac[6] = {0x12, 0x22, 0x32, 0x42, 0x52, 0x62};
+        const uint8_t bcast[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+        uint8_t prot[32] = {};
+        prot[0] = 0x88;
+        prot[1] = 0x42; // FromDS + Protected
+        memcpy(prot + 4, myMac, 6);
+        memcpy(prot + 10, bssid, 6);
+        assert(!isAwdlPromiscForeignProtected(prot, sizeof(prot), true, bssid, myMac)); // own AP -> us: keep
+        memcpy(prot + 4, bcast, 6);
+        assert(!isAwdlPromiscForeignProtected(prot, sizeof(prot), true, bssid, myMac)); // own AP -> mcast: keep
+        memcpy(prot + 4, peerMac, 6);
+        assert(isAwdlPromiscForeignProtected(prot, sizeof(prot), true, bssid, myMac));  // own AP -> other STA: drop
+        memcpy(prot + 4, myMac, 6);
+        memcpy(prot + 10, otherAp, 6);
+        assert(isAwdlPromiscForeignProtected(prot, sizeof(prot), true, bssid, myMac));  // foreign AP: drop
+        assert(!isAwdlPromiscForeignProtected(prot, sizeof(prot), false, bssid, myMac)); // not in RUN: keep
+        prot[1] = 0x00; // unprotected AWDL frame: never dropped
+        assert(!isAwdlPromiscForeignProtected(prot, sizeof(prot), true, bssid, myMac));
     }
 
     // 5. Management queue index selection (DQA vs legacy), TE stuck watchdog, and reply TE kick.

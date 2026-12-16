@@ -160,12 +160,13 @@ constexpr uint8_t awdlVht80BlockStart(uint8_t channel)
     return channel == 149 ? 149 : (channel == 44 ? 36 : 0);
 }
 
-// True when STA Wi-Fi sits on another primary channel inside the same 80 MHz block as AWDL
-// (e.g., STA 157 beside AWDL 149, or STA 36 beside AWDL 44); AWDL must stay 20 MHz to avoid overlap.
+// True when STA Wi-Fi sits on any channel inside the same 80 MHz block as AWDL
+// (including the same primary channel 149/44, where STA may be 20/40 MHz while PHY #1 is 80 MHz);
+// keeping AWDL PHY #1 at 20 MHz avoids firmware width clashes while TX still reaches 144 Mbps HT20.
 constexpr bool awdlOverlapsSta80MHzBlock(uint8_t awdlChannel, uint8_t staChannel)
 {
     const uint8_t start = awdlVht80BlockStart(awdlChannel);
-    return start != 0 && staChannel != 0 && staChannel != awdlChannel &&
+    return start != 0 && staChannel != 0 &&
            staChannel >= start && staChannel <= static_cast<uint8_t>(start + 12U);
 }
 
@@ -238,12 +239,13 @@ inline bool isBulkTransferActive(uint64_t lastBulkUS, uint64_t nowUS)
     return lastBulkUS != 0 && nowUS >= lastBulkUS && (nowUS - lastBulkUS) < 1200000ULL;
 }
 
-// Conservative time-sharing budget: ultra-light 16 TU / 500 ms (~3% TE) while STA is idle or only
-// hearing background beacons, 32 TU / 120 ms briefly when macOS initiates AirDrop TX, 48 TU / 80 ms
-// during active peer handshake, 64 TU / 40 ms on light data, and 72 TU / 28 ms during bulk transfers.
+// Conservative time-sharing budget: ultra-light 16 TU / 1000 ms (1500 ms when STA RSSI < -78 dBm)
+// while STA is idle or only hearing background beacons/mDNS, 32 TU / 120 ms briefly on AirDrop TX
+// or MI sync, 48 TU / 80 ms during active handshake, 64 TU / 40 ms on unicast data, 72 TU / 28 ms bulk.
 inline AwdlCoexWindow computeAwdlWindow(bool staAssociated, uint32_t overrideDurationTU,
                                         bool dataActive = false, bool bulkActive = false,
-                                        bool handshakeActive = false, bool txRecent = false)
+                                        bool handshakeActive = false, bool txRecent = false,
+                                        bool weakStaRssi = false)
 {
     AwdlCoexWindow w {};
     if (overrideDurationTU >= 16 && overrideDurationTU <= 100) {
@@ -257,7 +259,8 @@ inline AwdlCoexWindow computeAwdlWindow(bool staAssociated, uint32_t overrideDur
     } else {
         w.listenDurationTU = 48;
     }
-    w.tickIntervalMs = bulkActive ? 28 : (dataActive ? 40 : (staAssociated ? (handshakeActive ? 80 : (txRecent ? 120 : 500)) : 80));
+    const uint32_t idleMs = weakStaRssi ? 1500U : 1000U;
+    w.tickIntervalMs = bulkActive ? 28U : (dataActive ? 40U : (staAssociated ? (handshakeActive ? 80U : (txRecent ? 120U : idleMs)) : 80U));
     return w;
 }
 
@@ -379,6 +382,27 @@ inline AwdlErrorAction computeAwdlErrorAction(uint8_t consecErrors, uint8_t reco
     }
     const uint32_t cooldownMs = recoveries < 2U ? 5000U : (recoveries < 4U ? 15000U : 30000U);
     return {true, false, cooldownMs};
+}
+
+// Identifies 10-23 byte 802.11 Control frames (ACK/CTS/RTS/BA) delivered by AWDL LISTENER's
+// CONTROL_AND_MGMT|PROMISC filter so they are discarded silently instead of inflating inputErrors.
+inline bool isAwdlPromiscControlShort(const uint8_t *frame, size_t len)
+{
+    return frame && len >= 10 && len < 24 && (frame[0] & 0x0c) == 0x04;
+}
+
+// Identifies protected frames overheard via AWDL LISTENER PROMISC that belong to another BSS or
+// another unicast station on our AP, preventing bogus CCMP decrypt inputErrors on en0/en1.
+inline bool isAwdlPromiscForeignProtected(const uint8_t *frame, size_t len, bool staRun,
+                                          const uint8_t *staBssid, const uint8_t *staMac)
+{
+    if (!frame || len < 24 || !staRun || !staBssid || !staMac)
+        return false;
+    if ((frame[0] & 0x0c) == 0x04 || !(frame[1] & 0x40))
+        return false;
+    if (!sameMac(frame + 10, staBssid))
+        return true;
+    return !(frame[4] & 1) && !sameMac(frame + 4, staMac);
 }
 
 // Computes the DQA TX queue index for management frames on ItlIwm.

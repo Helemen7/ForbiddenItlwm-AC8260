@@ -1205,33 +1205,41 @@ iwm_awdl_rx_observe(struct iwm_softc *sc, mbuf_t m, int chanidx, int rssiDbm)
     if (ItlIwmAC8260::isAwdlDataFrame(bytes, len)) {
         ++sc->sc_awdl.rx_data;
         const uint64_t nowUS = iwmAwdlNowUS();
+        const uint8_t *da = bytes + 4;
         const uint8_t *sa = bytes + 10;
         const bool fromPeer = !IEEE80211_IS_MULTICAST(sa) &&
             (!sc->sc_awdl.addr_known || !ItlIwmAC8260::sameMac(sa, sc->sc_awdl.awdl_addr));
-        if (fromPeer) {
+        const bool isMulticastDa = IEEE80211_IS_MULTICAST(da);
+        const bool toUsUnicast = fromPeer && !isMulticastDa &&
+            sc->sc_awdl.addr_known && ItlIwmAC8260::sameMac(da, sc->sc_awdl.awdl_addr);
+        if (toUsUnicast || (fromPeer && isMulticastDa)) {
             IEEE80211_ADDR_COPY(sc->sc_awdl.last_peer_addr, sa);
             sc->sc_awdl.peer_known = true;
             sc->sc_awdl.last_peer_us = nowUS;
+            iwmAwdlPeerSched.notePeerFrame(nowUS, chanidx > 0 ? static_cast<uint8_t>(chanidx) : 0);
+        }
+        // Only unicast data addressed to this Mac escalates quota/bulk mode; background multicast
+        // mDNS or third-party peer transfers must not steal STA Wi-Fi airtime in crowded rooms.
+        if (toUsUnicast) {
             sc->sc_awdl.last_data_us = nowUS;
             ItlIwmAC8260::noteAwdlBulkFrame(sc->sc_awdl.bulk_window_us, sc->sc_awdl.bulk_frames,
                                             sc->sc_awdl.last_bulk_us, nowUS);
-            iwmAwdlPeerSched.notePeerFrame(nowUS, chanidx > 0 ? static_cast<uint8_t>(chanidx) : 0);
         }
 #if defined(ITL_AWDL_NATIVE)
         // observeDataFrame parses with includesFCS=true (subtracts 4 trailing bytes), matching ItlIwx.
-        const size_t total = mbuf_pkthdr_len(m);
-        if (total >= 24 && total + 4 <= sizeof(sc->sc_awdl.rx_data_buf) &&
-            mbuf_copydata(m, 0, total, sc->sc_awdl.rx_data_buf) == 0) {
-            memset(sc->sc_awdl.rx_data_buf + total, 0, 4);
-            itlAWDLObserveData(getController(), sc->sc_awdl.rx_data_buf, total + 4);
-            if (fromPeer)
-                itlAWDLNoteExternalData(sa, true, nowUS);
-        }
-        if (fromPeer) {
+        if (toUsUnicast || (fromPeer && isMulticastDa)) {
+            const size_t total = mbuf_pkthdr_len(m);
+            if (total >= 24 && total + 4 <= sizeof(sc->sc_awdl.rx_data_buf) &&
+                mbuf_copydata(m, 0, total, sc->sc_awdl.rx_data_buf) == 0) {
+                memset(sc->sc_awdl.rx_data_buf + total, 0, 4);
+                itlAWDLObserveData(getController(), sc->sc_awdl.rx_data_buf, total + 4);
+                if (toUsUnicast)
+                    itlAWDLNoteExternalData(sa, true, nowUS);
+            }
             if (sc->sc_awdl.te_active)
                 iwm_awdl_drain_tx(sc, nowUS, false);
             else
-                iwm_awdl_kick_reply_te(sc, nowUS, true);
+                iwm_awdl_kick_reply_te(sc, nowUS, toUsUnicast);
         }
 #endif
         mbuf_freem(m);
@@ -1282,18 +1290,22 @@ iwm_awdl_tick(struct iwm_softc *sc)
     const bool hasQueuedTx = false;
     const bool urgentSync = false;
 #endif
-    if (hasQueuedTx || urgentSync)
+    if (hasQueuedTx)
         a.last_tx_req_us = nowUS;
     const bool peerRecent = a.peer_known && a.last_peer_us != 0 &&
                             nowUS >= a.last_peer_us && (nowUS - a.last_peer_us) < 10000000ULL;
     const bool txRecent = a.last_tx_req_us != 0 && nowUS >= a.last_tx_req_us &&
-                          (nowUS - a.last_tx_req_us) < 6000000ULL;
+                          (nowUS - a.last_tx_req_us) < 3000000ULL;
     const bool handshakeActive = peerRecent && txRecent;
     const bool dataActive = ItlAWDL::dataRecentlyActive(a.last_data_us != 0, nowUS, a.last_data_us);
     const bool bulkActive = ItlIwmAC8260::isBulkTransferActive(a.last_bulk_us, nowUS) ||
                             (handshakeActive && queuedTxCount >= 4U);
+    const int staRssiDbm = (staAssociated && ic->ic_bss && ic->ic_bss->ni_rssi > 0) ?
+        (IWM_MIN_DBM + static_cast<int>(ic->ic_bss->ni_rssi)) : 0;
+    const bool weakStaRssi = staRssiDbm < -78;
     const ItlIwmAC8260::AwdlCoexWindow win = ItlIwmAC8260::computeAwdlWindow(
-        staAssociated, a.duration_override_tu, dataActive, bulkActive, handshakeActive, txRecent);
+        staAssociated, a.duration_override_tu, dataActive, bulkActive, handshakeActive,
+        txRecent || urgentSync, weakStaRssi);
 
     // Yield immediately to scans and association handshakes so 2.4/5 GHz STA never stalls.
     const bool busy = (sc->sc_flags & (IWM_FLAG_SCANNING | IWM_FLAG_BGSCAN | IWM_FLAG_TE_ACTIVE)) != 0 ||
@@ -1304,9 +1316,11 @@ iwm_awdl_tick(struct iwm_softc *sc)
 
     static constexpr uint8_t kIwmAwdlMaxConsecErrors = 5;
     const int generation = sc->sc_generation;
+    const bool awdlEngaged = !staAssociated || dataActive || bulkActive || handshakeActive ||
+                             txRecent || hasQueuedTx || mcastPending || urgentSync;
     const uint32_t minAfterGapMs = win.listenDurationTU +
         (dataActive ? 28U : (staAssociated ? (handshakeActive ? 32U : (txRecent ? 88U : 360U)) : 20U));
-    const bool hasPeerTiming = iwmAwdlPeerSched.timingUsable(nowUS, true);
+    const bool hasPeerTiming = awdlEngaged && iwmAwdlPeerSched.timingUsable(nowUS, true);
     const bool inAwStart = hasPeerTiming && iwmAwdlPeerSched.inPresentAwStart(nowUS, 12000ULL, true);
     const uint64_t aheadNowUS = hasPeerTiming ? iwmAwdlPeerSched.usUntilPresentAw(nowUS, true) : 0;
     const uint64_t aheadAfterGapUS = hasPeerTiming ?
@@ -1360,9 +1374,10 @@ iwm_awdl_tick(struct iwm_softc *sc)
 
     const bool holdHighQuota = a.last_data_us != 0 && nowUS >= a.last_data_us &&
                                (nowUS - a.last_data_us) < 2000000ULL;
-    // Keep 128/0 (100% STA Wi-Fi) while idle or hearing only background beacons; enable 64/64 only for active AirDrop.
+    // Keep 128/0 (100% STA Wi-Fi) while idle or hearing only background beacons/mDNS;
+    // enable 64/64 only for verified unicast AirDrop data or active bulk TX bursts.
     const bool wantQuota = staAssociated && wantAwdl &&
-                           (bulkActive || dataActive || holdHighQuota || handshakeActive);
+                           (bulkActive || dataActive || holdHighQuota);
 
     if (!wantQuota && a.quota_active) {
         iwm_awdl_sync_quota(sc, false, false);
