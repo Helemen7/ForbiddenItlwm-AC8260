@@ -17,7 +17,7 @@ on:
 
 jobs:
   build-ac8260:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 25
     env:
       BUILD_TARGET: ${{ inputs.target || 'tahoe' }}
