@@ -1039,7 +1039,7 @@ iwm_rx_pkt(struct iwm_softc *sc, struct iwm_rx_data *data, struct mbuf_list *ml)
     uint32_t offset = 0, nextoff = 0, nmpdu = 0, len;
     mbuf_t m0, m = NULL;
     const size_t minsz = sizeof(pkt->len_n_flags) + sizeof(pkt->hdr);
-    int qid, idx, code, handled = 1;
+    int qid, idx, code;
     
     //    bus_dmamap_sync(sc->sc_dmat, data->map, 0, IWM_RBUF_SIZE,
     //        BUS_DMASYNC_POSTREAD);
@@ -1053,7 +1053,7 @@ iwm_rx_pkt(struct iwm_softc *sc, struct iwm_rx_data *data, struct mbuf_list *ml)
         qid = pkt->hdr.qid;
         idx = pkt->hdr.idx;
         
-        code = IWM_WIDE_ID(pkt->hdr.flags, pkt->hdr.code);
+        code = ItlIwmAC8260::iwmRxPacketCode(pkt->hdr.flags, pkt->hdr.code);
         
         if (!iwm_rx_pkt_valid(pkt))
             break;
@@ -1376,18 +1376,20 @@ iwm_rx_pkt(struct iwm_softc *sc, struct iwm_rx_data *data, struct mbuf_list *ml)
                 
             case IWM_TIME_EVENT_NOTIFICATION: {
                 struct iwm_time_event_notif *notif;
-                uint32_t action, uid;
+                uint32_t action, uid, status;
                 SYNC_RESP_STRUCT(notif, pkt, struct iwm_time_event_notif *);
                 if (!IWM_NOTIF_FITS(pkt, struct iwm_time_event_notif))
                     break;
                 
                 uid = le32toh(notif->unique_id);
                 action = le32toh(notif->action);
+                status = le32toh(notif->status);
                 if (sc->sc_time_event_uid == uid) {
-                    if (action & IWM_TE_V2_NOTIF_HOST_EVENT_END)
+                    if (ItlIwmAC8260::iwmTeNotifEndsActive(action, status,
+                            IWM_TE_V2_NOTIF_HOST_EVENT_START, IWM_TE_V2_NOTIF_HOST_EVENT_END))
                         sc->sc_flags &= ~IWM_FLAG_TE_ACTIVE;
                 } else if (sc->sc_awdl.enabled) {
-                    iwm_awdl_time_event_notif(sc, uid, action);
+                    iwm_awdl_time_event_notif(sc, uid, action, status);
                 }
                 break;
             }
@@ -1420,7 +1422,11 @@ iwm_rx_pkt(struct iwm_softc *sc, struct iwm_rx_data *data, struct mbuf_list *ml)
                 break;
                 
             default:
-                handled = 0;
+                if (!(qid & (1 << 7)) && qid == sc->cmdqid &&
+                    idx >= 0 && idx < IWM_TX_RING_COUNT && sc->sc_cmd_resp_pkt[idx] != NULL) {
+                    ::free(sc->sc_cmd_resp_pkt[idx]);
+                    sc->sc_cmd_resp_pkt[idx] = NULL;
+                }
                 XYLog("%s: unhandled firmware response 0x%x/0x%x "
                       "rx ring %d[%d]\n",
                       DEVNAME(sc), code, pkt->len_n_flags,
@@ -1432,10 +1438,10 @@ iwm_rx_pkt(struct iwm_softc *sc, struct iwm_rx_data *data, struct mbuf_list *ml)
          * uCode sets bit 0x80 when it originates the notification,
          * i.e. when the notification is not a direct response to a
          * command sent by the driver.
-         * For example, uCode issues IWM_REPLY_RX when it sends a
-         * received frame to the driver.
+         * Always complete host-command ACKs even for unhandled opcodes so
+         * AIRPORT_VTD never wedges a cmdqid slot with commandPending=true.
          */
-        if (handled && !(qid & (1 << 7))) {
+        if (!(qid & (1 << 7))) {
             iwm_cmd_done(sc, qid, idx, code);
         }
         

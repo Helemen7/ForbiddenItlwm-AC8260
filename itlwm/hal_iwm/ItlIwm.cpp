@@ -28,6 +28,7 @@ static_assert(ItlIwmAC8260::kStateScan == IEEE80211_S_SCAN, "kStateScan mismatch
 static_assert(ItlIwmAC8260::kStateAuth == IEEE80211_S_AUTH, "kStateAuth mismatch");
 static_assert(ItlIwmAC8260::kStateAssoc == IEEE80211_S_ASSOC, "kStateAssoc mismatch");
 static_assert(ItlIwmAC8260::kStateRun == IEEE80211_S_RUN, "kStateRun mismatch");
+static_assert(ItlIwmAC8260::kCmdFailedMask == IWM_CMD_FAILED_MSK, "kCmdFailedMask mismatch");
 
 #define super ItlHalService
 OSDefineMetaClassAndStructors(ItlIwm, ItlHalService)

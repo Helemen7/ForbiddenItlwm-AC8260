@@ -411,4 +411,22 @@ inline int mgmtTxQueueIndex(bool dqaSupported, int dqaMinMgmtQueue, int ac)
     return dqaSupported ? (dqaMinMgmtQueue + ac) : ac;
 }
 
+// Mirrors IWM_CMD_FAILED_MSK (0x40) in itlwm/hal_iwm/if_iwmreg.h.
+constexpr uint8_t kCmdFailedMask = 0x40U;
+
+// Decodes a firmware RX packet's (group, opcode) wide ID without letting IWM_CMD_FAILED_MSK (0x40)
+// push a failed legacy/wide command response into the unhandled default branch.
+constexpr uint16_t iwmRxPacketCode(uint8_t flags, uint8_t opcode)
+{
+    return static_cast<uint16_t>((static_cast<uint16_t>(flags & ~kCmdFailedMask) << 8) | opcode);
+}
+
+// True when a TIME_EVENT_NOTIFICATION ends an active TE (explicit END, or START with status==0
+// meaning firmware did not schedule the TE and will not send a subsequent END).
+constexpr bool iwmTeNotifEndsActive(uint32_t action, uint32_t status,
+                                    uint32_t startMask, uint32_t endMask)
+{
+    return (action & endMask) != 0 || ((action & startMask) != 0 && status == 0);
+}
+
 } // namespace ItlIwmAC8260

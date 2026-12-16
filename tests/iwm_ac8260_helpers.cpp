@@ -326,6 +326,24 @@ int main()
         assert(r8.teardown && !r8.disable && r8.delayMs == 30000U);
     }
 
+    // RX packet command code decoding (IWM_CMD_FAILED_MSK stripping) & TE notification status.
+    {
+        assert(iwmRxPacketCode(0x00, 0x29) == 0x0029U);
+        assert(iwmRxPacketCode(0x40, 0x29) == 0x0029U); // failed legacy TIME_EVENT_CMD still matches 0x29
+        assert(iwmRxPacketCode(0x01, 0x0c) == 0x010cU); // wide LONG_GROUP | SCAN_REQ_UMAC
+        assert(iwmRxPacketCode(0x41, 0x0c) == 0x010cU); // failed wide command preserves group_id 0x01
+        assert(iwmRxPacketCode(0x0b, 0x01) == 0x0b01U); // PROT_OFFLOAD_GROUP preserved
+
+        constexpr uint32_t kStart = 1U;
+        constexpr uint32_t kEnd = 2U;
+        assert(!iwmTeNotifEndsActive(kStart, 1U, kStart, kEnd)); // scheduled start stays active
+        assert(iwmTeNotifEndsActive(kStart, 0U, kStart, kEnd));  // unscheduled start clears immediately
+        assert(iwmTeNotifEndsActive(kEnd, 1U, kStart, kEnd));    // normal end clears
+        assert(iwmTeNotifEndsActive(kEnd, 0U, kStart, kEnd));    // aborted end clears
+        assert(iwmTeNotifEndsActive(kStart | kEnd, 1U, kStart, kEnd));
+        assert(!iwmTeNotifEndsActive(0U, 0U, kStart, kEnd));
+    }
+
     puts("ItlIwmHelpers (AC 8260): MAC in-place, leave-BSS, AWDL coex, TE watchdog/kick, error recovery & classifiers: passed");
     return 0;
 }

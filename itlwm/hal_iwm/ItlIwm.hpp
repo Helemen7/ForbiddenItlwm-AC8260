@@ -455,7 +455,7 @@ public:
     static void iwm_awdl_timeout(void *);
     void   iwm_awdl_tick(struct iwm_softc *);
     bool   iwm_awdl_rx_observe(struct iwm_softc *, mbuf_t, int, int);
-    void   iwm_awdl_time_event_notif(struct iwm_softc *, uint32_t, uint32_t);
+    void   iwm_awdl_time_event_notif(struct iwm_softc *, uint32_t, uint32_t, uint32_t status = 1U);
     int    iwm_awdl_setup_context(struct iwm_softc *, uint8_t);
     int    iwm_awdl_send_mac_ctxt(struct iwm_softc *, uint32_t);
     int    iwm_awdl_send_listener_mac(struct iwm_softc *, uint32_t);

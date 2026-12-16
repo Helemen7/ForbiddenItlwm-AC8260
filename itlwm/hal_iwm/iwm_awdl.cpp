@@ -580,6 +580,7 @@ iwm_awdl_stop_listen_te(struct iwm_softc *sc)
     a.te_started_us = 0;
     a.early_te_uid = 0;
     a.early_te_action = 0;
+    a.early_te_status = 1U;
     a.last_te_end_us = iwmAwdlNowUS();
 }
 
@@ -601,9 +602,11 @@ iwm_awdl_teardown_context(struct iwm_softc *sc)
     a.te_active = false;
     a.te_pending = false;
     a.reply_kick_pending = false;
+    a.want_awdl_prev = false;
     a.te_uid = 0;
     a.early_te_uid = 0;
     a.early_te_action = 0;
+    a.early_te_status = 1U;
     a.te_started_us = 0;
     a.last_te_end_us = 0;
     a.last_data_us = 0;
@@ -662,24 +665,28 @@ iwm_awdl_start_listen_te(struct iwm_softc *sc, uint32_t duration_tu)
     const int gen = sc->sc_generation;
     a.early_te_uid = 0;
     a.early_te_action = 0;
+    a.early_te_status = 1U;
     a.te_pending = true;
     int err = iwm_send_cmd(sc, &hcmd);
     a.te_pending = false;
     if (err) {
         a.early_te_uid = 0;
         a.early_te_action = 0;
+        a.early_te_status = 1U;
         ++a.te_errors;
         return err;
     }
     if (gen != sc->sc_generation || (sc->sc_flags & IWM_FLAG_SHUTDOWN)) {
         a.early_te_uid = 0;
         a.early_te_action = 0;
+        a.early_te_status = 1U;
         iwm_free_resp(sc, &hcmd);
         return ECANCELED;
     }
 
     uint32_t startedUid = 0;
     uint32_t earlyAction = 0;
+    uint32_t earlyStatus = 1U;
     pkt = hcmd.resp_pkt;
     if (!pkt || (pkt->hdr.flags & IWM_CMD_FAILED_MSK) ||
         iwm_rx_packet_payload_len(pkt) != sizeof(*resp)) {
@@ -688,8 +695,10 @@ iwm_awdl_start_listen_te(struct iwm_softc *sc, uint32_t duration_tu)
         resp = (struct iwm_time_event_resp *)pkt->data;
         if (le32toh(resp->status) == 0) {
             startedUid = le32toh(resp->unique_id);
-            if (a.early_te_uid == startedUid)
+            if (a.early_te_uid == startedUid) {
                 earlyAction = a.early_te_action;
+                earlyStatus = a.early_te_status;
+            }
             a.te_uid = startedUid;
             a.te_active = true;
             a.te_started_us = iwmAwdlNowUS();
@@ -699,11 +708,12 @@ iwm_awdl_start_listen_te(struct iwm_softc *sc, uint32_t duration_tu)
     }
     a.early_te_uid = 0;
     a.early_te_action = 0;
+    a.early_te_status = 1U;
     iwm_free_resp(sc, &hcmd);
     if (err)
         ++a.te_errors;
     else if (earlyAction)
-        iwm_awdl_time_event_notif(sc, startedUid, earlyAction);
+        iwm_awdl_time_event_notif(sc, startedUid, earlyAction, earlyStatus);
     return err;
 }
 
@@ -1089,7 +1099,7 @@ iwm_awdl_kick_reply_te(struct iwm_softc *sc, uint64_t nowUS, bool isData)
 }
 
 void ItlIwm::
-iwm_awdl_time_event_notif(struct iwm_softc *sc, uint32_t uid, uint32_t action)
+iwm_awdl_time_event_notif(struct iwm_softc *sc, uint32_t uid, uint32_t action, uint32_t status)
 {
     struct iwm_awdl_state &a = sc->sc_awdl;
     if (!a.enabled)
@@ -1101,8 +1111,11 @@ iwm_awdl_time_event_notif(struct iwm_softc *sc, uint32_t uid, uint32_t action)
             if (a.early_te_uid != uid) {
                 a.early_te_uid = uid;
                 a.early_te_action = action;
+                a.early_te_status = status;
             } else {
                 a.early_te_action |= action;
+                if (status == 0)
+                    a.early_te_status = 0;
             }
         }
         return;
@@ -1110,22 +1123,26 @@ iwm_awdl_time_event_notif(struct iwm_softc *sc, uint32_t uid, uint32_t action)
     if (a.te_uid != uid)
         return;
 
-    if (action & IWM_TE_V2_NOTIF_HOST_EVENT_START) {
+    const bool started = (action & IWM_TE_V2_NOTIF_HOST_EVENT_START) != 0 && status != 0;
+    const bool ended = ItlIwmAC8260::iwmTeNotifEndsActive(
+        action, status, IWM_TE_V2_NOTIF_HOST_EVENT_START, IWM_TE_V2_NOTIF_HOST_EVENT_END);
+    if (started) {
         ++a.te_starts;
         if (a.recoveries > 0 && ++a.te_ok_since_rec >= 64U) {
             a.recoveries = 0;
             a.te_ok_since_rec = 0;
         }
-        if (!(action & IWM_TE_V2_NOTIF_HOST_EVENT_END))
+        if (!ended)
             iwm_awdl_drain_tx(sc, iwmAwdlNowUS(), true);
     }
-    if (action & IWM_TE_V2_NOTIF_HOST_EVENT_END) {
+    if (ended) {
         const uint64_t endUS = iwmAwdlNowUS();
         a.te_active = false;
         a.te_uid = 0;
         a.te_started_us = 0;
         a.last_te_end_us = endUS;
-        ++a.te_ends;
+        if (action & IWM_TE_V2_NOTIF_HOST_EVENT_END)
+            ++a.te_ends;
         // During verified bulk transfers only (never discovery), re-arm next TE after a 28 ms STA breather.
         if (a.consec_errors == 0 && (!a.recover_until_us || endUS >= a.recover_until_us) &&
             (!a.sta_pause_until_us || endUS >= a.sta_pause_until_us) &&
@@ -1290,7 +1307,9 @@ iwm_awdl_tick(struct iwm_softc *sc)
     const bool hasQueuedTx = false;
     const bool urgentSync = false;
 #endif
-    if (hasQueuedTx)
+    const bool awdlWoke = wantAwdl && !a.want_awdl_prev;
+    a.want_awdl_prev = wantAwdl;
+    if (hasQueuedTx || urgentSync || awdlWoke)
         a.last_tx_req_us = nowUS;
     const bool peerRecent = a.peer_known && a.last_peer_us != 0 &&
                             nowUS >= a.last_peer_us && (nowUS - a.last_peer_us) < 10000000ULL;
@@ -1518,6 +1537,7 @@ iwm_awdl_on_hw_up(struct iwm_softc *sc)
     sc->sc_awdl.te_active = false;
     sc->sc_awdl.te_pending = false;
     sc->sc_awdl.reply_kick_pending = false;
+    sc->sc_awdl.want_awdl_prev = false;
     sc->sc_awdl.addr_applied = false;
     sc->sc_awdl.peer_known = false;
     sc->sc_awdl.elect_following = false;
@@ -1536,6 +1556,7 @@ iwm_awdl_on_hw_up(struct iwm_softc *sc)
     sc->sc_awdl.te_uid = 0;
     sc->sc_awdl.early_te_uid = 0;
     sc->sc_awdl.early_te_action = 0;
+    sc->sc_awdl.early_te_status = 1U;
     sc->sc_awdl.consec_errors = 0;
     sc->sc_awdl.recoveries = 0;
     sc->sc_awdl.te_ok_since_rec = 0;

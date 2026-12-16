@@ -532,6 +532,7 @@ struct iwm_awdl_state {
     bool te_active;
     bool te_pending;
     bool reply_kick_pending;
+    bool want_awdl_prev;
     bool addr_known;
     bool addr_applied;
     bool phy_width_80;
@@ -552,6 +553,7 @@ struct iwm_awdl_state {
     uint32_t te_uid;
     uint32_t early_te_uid;
     uint32_t early_te_action;
+    uint32_t early_te_status;
     uint32_t te_starts;
     uint32_t te_ends;
     uint32_t te_errors;
