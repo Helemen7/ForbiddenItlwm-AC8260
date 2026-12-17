@@ -18,7 +18,8 @@ Kho lưu trữ toàn bộ các phiên bản kext (`ForbiddenItlwm.kext` + `BTLEA
 | **v1.2** | [`v1.2-airdrop-full-44cb6e7.zip`](stable/v1.2-airdrop-full-44cb6e7.zip) | `44cb6e7` | 14.66 MB | Chạy đủ 2 chiều iPad ↔ Mac trên SSD: lặp mDNS 64 TU, UMI/MI-first, ưu tiên BLE `0x05`, HT20 2x2 MIMO lên **130 Mbps** (>600 MB @ 98.78% ACK). |
 | **v1.3** | [`v1.3-airdrop-selfheal-6cf6cf9.zip`](stable/v1.3-airdrop-selfheal-6cf6cf9.zip) | `6cf6cf9` | 14.66 MB | Sửa lỗi `err=5` tự tắt vĩnh viễn AWDL: backoff lũy thừa, chờ gỡ TE, tự phục hồi có cooldown và tự bật lại khi tắt/bật Wi-Fi. |
 | **v1.5** | [`v1.5-wifi-shield-59ce3c0.zip`](stable/v1.5-wifi-shield-59ce3c0.zip) | `59ce3c0` | 14.66 MB | Hoàn nguyên `v1.4`, thêm lá chắn Wi-Fi (quota thích nghi `104/24`, idle TE nhẹ, nhường scan/bmiss); AirDrop 2 chiều ổn định không crash. |
-| **v1.6.5 (Khuyên dùng hiện tại)** | [`v1.6.5-soft-cooldown-094cd7b.zip`](stable/v1.6.5-soft-cooldown-094cd7b.zip) | `094cd7b` | 14.66 MB | Bỏ live teardown gây crash firmware, dùng soft cooldown 5/15/30s (`fw=0 err=0 rec=0`); AirDrop đạt **144 Mbps** HT20 SGI (`99.9%` RX / `99.6%` TX ACK), Wi-Fi chạy liền 20+ phút không rớt. |
+| **v1.6.5** | [`v1.6.5-soft-cooldown-094cd7b.zip`](stable/v1.6.5-soft-cooldown-094cd7b.zip) | `094cd7b` | 14.66 MB | Bỏ live teardown gây crash firmware, dùng soft cooldown 5/15/30s (`fw=0 err=0 rec=0`); AirDrop đạt **144 Mbps** HT20 SGI (`99.9%` RX / `99.6%` TX ACK), Wi-Fi chạy liền 20+ phút không rớt. |
+| **v1.6.7 (Khuyên dùng hiện tại)** | [`v1.6.7-fix-cmdqid-wedge-7e7c9a8.zip`](stable/v1.6.7-fix-cmdqid-wedge-7e7c9a8.zip) | `7e7c9a8` *(CI `6acea23`)* | 14.66 MB | Gồm trọn cải tiến `v1.6.6` (`ItlwmRxErrors` 53k → 12, `r=144M`, 0 rớt Wi-Fi) + sửa triệt để kẹt `cmdqid` `commandPending` sau ~10p rỗi, xử lý `TIME_EVENT_NOTIFICATION` `status=0` và burst đánh thức AirDrop 3s (vẫn giữ `qt=0`). AirDrop 2 chiều ổn định. |
 
 ---
 
@@ -33,11 +34,11 @@ Kho lưu trữ toàn bộ các phiên bản kext (`ForbiddenItlwm.kext` + `BTLEA
 | **v1.6.2** | [`v1.6.2-fix-dj-loop-2f237ef.zip`](unstable/v1.6.2-fix-dj-loop-2f237ef.zip) | `2f237ef` | 14.66 MB | Sửa vòng lặp DJ 2.5s của `v1.6.1` (bỏ `FRAG_DUAL`/`SF_INIT_OFF`/`max_duration`), nhưng quota idle `112/16` chưa nâng sớm làm AirDrop bị khựng (`rxA=6`). |
 | **v1.6.3** | [`v1.6.3-peer-boost-f2c554a.zip`](unstable/v1.6.3-peer-boost-f2c554a.zip) | `f2c554a` | 14.66 MB | Nâng quota `64/64` ngay khi thấy `peerRecent`, nhưng beacon nền làm kẹt `qt=2` → nghẽn sóng 2.4 GHz & treo card (`quạt xám !`). |
 | **v1.6.4** | [`v1.6.4-idle-128-0-31ea604.zip`](unstable/v1.6.4-idle-128-0-31ea604.zip) | `31ea604` | 14.66 MB | Hạ idle về `128/0` (`qt=0`) cứu hoàn toàn Wi-Fi 2.4 GHz, nhưng live teardown khi gặp lỗi vẫn gây `fw=3` và `rec=16 → off` (đã sửa ở `v1.6.5`). |
-| **v1.6.6 (Đang test)** | [`v1.6.6-clean-rx-coex-266a66a.zip`](unstable/v1.6.6-clean-rx-coex-266a66a.zip) | `266a66a` | 14.66 MB | **Bản vá mới nhất (chờ xác thực thực tế rồi chuyển sang `stable/`):** xoá ~53k lỗi RX giả (`CCMP replay` + `too short` + gói mã hoá hàng xóm), sửa đụng độ rộng kênh `149`, chống phòng đông bật nhầm `qt=2`, giãn idle `1000/1500 ms`. |
+| **v1.6.6** | [`v1.6.6-clean-rx-coex-266a66a.zip`](unstable/v1.6.6-clean-rx-coex-266a66a.zip) | `266a66a` | 14.66 MB | Xoá 53k lỗi RX giả (`53,368 → 12`), 0 rớt Wi-Fi, AirDrop `144M` (`99.96%` RX / `99.87%` TX ACK), nhưng dính kẹt `cmdqid` sau ~10p rỗi làm mất AirDrop (`te` đứng im, `err=60→65`, `bgfail=1` — đã sửa ở `v1.6.7`). |
 
 ---
 
-## Boot-args & Cấu hình OpenCore khuyến nghị (`v1.2`–`v1.6.6`)
+## Boot-args & Cấu hình OpenCore khuyến nghị (`v1.2`–`v1.6.7`)
 
 - **Thứ tự `Kernel → Add`:** `Lilu.kext` → `IntelBluetoothFirmware.kext` → `BlueToolFixup.kext` → `BTLEAdvFixup.kext` (tắt `IntelBTPatcher.kext`) → `ForbiddenItlwm.kext`.
 - **`Kernel → Quirks → PowerTimeoutKernelPanic`:** `false` (tránh `pf` chặn `enable_netagent` / QUIC AirDrop trên Tahoe).
@@ -61,6 +62,7 @@ A64805AD07121DF9D8C67C17A1D7C2B9F370FAFB3ABA7FC16409AE7D9DD28E8E  stable/v1.2-ai
 8C1D4EBCD88F472A7F8323AA092501063858F2AD155D91933E3D3C42E5BE95A1  stable/v1.3-airdrop-selfheal-6cf6cf9.zip
 4FEB7E74628CBA82FC34A70EF1C478B3C7D4D51A325C4B5DC011C3BF351DA4C5  stable/v1.5-wifi-shield-59ce3c0.zip
 9818898794DF016FB1B19CB54189872499638793240F4175A9C93622AF795D49  stable/v1.6.5-soft-cooldown-094cd7b.zip
+21E54B82D23788B59153BA52F24334072E1DFAC7A9CC2F240A49CC88E2710C37  stable/v1.6.7-fix-cmdqid-wedge-7e7c9a8.zip
 ```
 
 ### `unstable/`

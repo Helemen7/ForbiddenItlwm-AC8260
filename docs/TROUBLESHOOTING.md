@@ -17,19 +17,21 @@
   - `BTLEAdvHookRouted = 1`, `BTLEAdvLegacy42Active = 1`, `BTLEAdvLegacy42CapsPatched = 7`.
   - `ItlIwmAWDLActive = 1` và `ItlIwmAWDLState` bắt đầu bằng `on ch=149 ... mac=1 ls=1 bind=1 sta=1`.
 - Đảm bảo **Wi-Fi đang kết nối một mạng** (AWDL trên driver này chạy song song cùng kết nối STA) và cả 2 máy đang mở AirDrop chế độ *Mọi người trong 10 phút* khi test lần đầu.
+- Khi máy đang rỗi hoàn toàn, chờ **1–2 giây** để AWDL thức dậy từ chế độ tiết kiệm sóng (`16 TU / 1000–1500 ms`, `qt=0`) là bình thường.
+- Nếu AirDrop chạy được 1 lần rồi sau ~10 phút rỗi bị mất hút kèm `te` đứng im (bội `256`), `err` tăng đều `+5` và `bgfail > 0` (lỗi `cmdqid` trên `v1.6.6`) → cập nhật lên **`v1.6.7`** trong `releases/stable/`.
 - Kiểm tra không bật VPN / Proxy chạy chế độ TUN chặn dải `fe80::/10` (`awdl0`).
 
 ### 2. Wi-Fi chập chờn / `SlowWiFiDnsFailure` / rớt ở phòng đông máy Apple
-- Nâng lên **`v1.6.5`** (trong `releases/stable/`) hoặc **`v1.6.6`** (trong `releases/unstable/`).
+- Nâng lên **`v1.6.7`** (trong `releases/stable/`).
 - Kiểm tra `ItlwmRxErrors`:
-  - Nếu `CCMP replay` và `too short` tăng vọt hàng chục nghìn (bản `<= v1.6.5`) → cập nhật lên **`v1.6.6`** để xoá lỗi RX giả.
+  - Nếu `CCMP replay` và `too short` tăng vọt hàng chục nghìn (bản `<= v1.6.5`) → cập nhật lên **`v1.6.7`** để xoá lỗi RX giả.
 - Kiểm tra `ItlIwmAWDLState`:
   - Khi không AirDrop, phải thấy `qt=0` (`128/0` cho Wi-Fi) và `err=0 rec=0 fw=0`.
-  - Nếu Wi-Fi 5 GHz ở mức yếu (`RSSI < -80 dBm`, `LinkQuality = 10`), `v1.6.6` tự giãn chu kỳ rỗi lên `1500 ms` để hạn chế rớt gói DNS.
+  - Nếu Wi-Fi 5 GHz ở mức yếu (`RSSI < -80 dBm`, `LinkQuality = 10`), `v1.6.6`+ tự giãn chu kỳ rỗi lên `1500 ms` để hạn chế rớt gói DNS.
 
 ### 3. Biểu tượng Wi-Fi quạt xám dấu `!` hoặc mất Bluetooth khi sang Windows
 - Tránh các bản thử nghiệm cũ `v1.6.3` (kẹt `qt=2`) hoặc `v1.6.4` (live teardown gây `fw=3`).
-- Nếu card AC 8260 bị kẹt trạng thái phần cứng sau crash firmware cũ: **tắt hẳn nguồn (Shutdown, không chỉ Restart)**, rút sạc 15 giây để xả tụ PCIe/USB của card, sau đó bật lại máy và dùng `v1.6.5` hoặc `v1.6.6`.
+- Nếu card AC 8260 bị kẹt trạng thái phần cứng sau crash firmware cũ: **tắt hẳn nguồn (Shutdown, không chỉ Restart)**, rút sạc 15 giây để xả tụ PCIe/USB của card, sau đó bật lại máy và dùng **`v1.6.7`**.
 
 ### 4. Muốn tắt nhanh AWDL để dùng Wi-Fi thuần hoặc khôi phục
 - **Tắt nhanh bằng `boot-args`:** thêm `-iwmawdloff` vào `boot-args` (hoặc thay kext về [`releases/stable/v0.0-original-stock-tahoe.zip`](../releases/stable/v0.0-original-stock-tahoe.zip)).

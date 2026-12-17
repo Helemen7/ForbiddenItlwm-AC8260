@@ -6,9 +6,7 @@
 
 **ForbiddenItlwm-AC8260** là bản fork chuyên biệt từ [retropineaple/ForbiddenItlwm](https://github.com/retropineaple/ForbiddenItlwm) nhằm mang **AWDL / AirDrop hai chiều** lên dòng card Intel 8000-series đời cũ (`hal_iwm` / `ItlIwm`, firmware `iwm-8000C-36.ucode`) và bộ điều khiển **Intel Bluetooth 4.2** (`8087:0A2B`) — vốn không được nhánh gốc (chỉ hỗ trợ AX200/AX210 `hal_iwx` + BT 5.0+) hỗ trợ.
 
-> **Bản ổn định mới nhất (Stable):** [`v1.6.5` (`094cd7b`)](releases/stable/v1.6.5-soft-cooldown-094cd7b.zip) — AirDrop 2 chiều đạt **144 Mbps PHY** (HT20 2x2 SGI, 99.9% RX / 99.6% TX ACK), soft cooldown không crash firmware (`fw=0 err=0 rec=0`), Wi-Fi ổn định.
->
-> **Bản thử nghiệm mới nhất (Unstable / Đang test):** [`v1.6.6` (`266a66a`)](releases/unstable/v1.6.6-clean-rx-coex-266a66a.zip) — Xoá ~53k lỗi RX giả (`CCMP replay`, `too short`, gói mã hoá hàng xóm qua `PROMISC`), sửa đụng độ rộng kênh `149`, chống phòng đông bật nhầm `qt=2` và giãn chu kỳ rỗi `1000/1500 ms`.
+> **Bản ổn định mới nhất (Stable):** [`v1.6.7` (`7e7c9a8`)](releases/stable/v1.6.7-fix-cmdqid-wedge-7e7c9a8.zip) — AirDrop 2 chiều đạt **144 Mbps PHY** (HT20 2x2 SGI), giảm lỗi RX giả `53,368 → 12` (`CCMP replay = 0`, `too short = 0`), sửa dứt điểm kẹt command ring (`cmdqid`) sau ~10 phút rỗi và đánh thức nhanh khi mở lại AirDrop (trễ ~1–2 s lúc rỗi để giữ `qt=0` ưu tiên 100% Wi-Fi).
 >
 > Xem toàn bộ kho bản build chia sẵn **[`releases/stable/`](releases/stable/)** & **[`releases/unstable/`](releases/unstable/)** và lịch sử thay đổi chi tiết tại **[CHANGELOG.md](CHANGELOG.md)**.
 
@@ -29,8 +27,8 @@
 
 | Tính năng | Trạng thái | Kết quả đo / ghi chú thực tế |
 | --- | --- | --- |
-| **AirDrop iPad → Mac** | **Hoạt động** | Ổn định, tối đa **144 Mbps PHY** (HT20 2x2 SGI, `99.9%` RX delivered ở `v1.6.5`), không panic sau khi truyền. |
-| **AirDrop Mac → iPad** | **Hoạt động** | Ổn định 2 chiều (`99.6%` TX ACK ở `v1.6.5`), hỗ trợ lặp mDNS 64 TU, bản sao unicast mDNS & UMI/MI-first. |
+| **AirDrop iPad → Mac** | **Hoạt động** | Ổn định, tối đa **144 Mbps PHY** (HT20 2x2 SGI, `99.96%` RX delivered), không panic sau khi truyền. |
+| **AirDrop Mac → iPad** | **Hoạt động** | Ổn định 2 chiều (`99.87%` TX ACK), lặp mDNS 64 TU, bản sao unicast mDNS & UMI/MI-first; từ trạng thái rỗi chờ ~1–2 s để đánh thức AWDL. |
 | **Wi-Fi 2.4 GHz & 5 GHz (song song AWDL)** | **Hoạt động** | Chạy chung 1 bộ thu phát (single radio, non-SDB), ưu tiên Wi-Fi `128/0` (`qt=0`) lúc rỗi, tự hạ AWDL về 20 MHz khi trùng block 80 MHz với router. |
 | **Apple Push (`apsd`) qua Wi-Fi** | **Hoạt động** | Báo `LinkQuality` (`10`/`50`/`100`) đầy đủ qua WCL để `apsd` nhận push over Wi-Fi. |
 | **iMessage / FaceTime qua Wi-Fi** | **Hoạt động** | Phụ thuộc thêm cấu hình Hackintosh chuẩn (`en0` built-in, SMBIOS/Serial/MLB/`ROM` hợp lệ). |
@@ -51,7 +49,7 @@ Chi tiết đầy đủ xem tại [docs/TESTED-HARDWARE.md](docs/TESTED-HARDWARE
 
 ## Cài đặt nhanh
 
-1. Tải bản kext dựng sẵn trong **[`releases/stable/`](releases/stable/)** (khuyên dùng `v1.6.5`) hoặc bản thử nghiệm mới nhất trong **[`releases/unstable/`](releases/unstable/)** (`v1.6.6`). Giải nén **1 lần** là có `ForbiddenItlwm.kext` và `BTLEAdvFixup.kext`.
+1. Tải bản kext dựng sẵn trong **[`releases/stable/`](releases/stable/)** (khuyên dùng **`v1.6.7`**). Giải nén **1 lần** là có `ForbiddenItlwm.kext` và `BTLEAdvFixup.kext`.
 2. Trong OpenCore `config.plist` → **`Kernel → Add`**, giữ đúng thứ tự:
    1. `Lilu.kext`
    2. `IntelBluetoothFirmware.kext`
@@ -83,8 +81,8 @@ Nếu gặp trục trặc, xem [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md
 
 | Tài liệu | Nội dung |
 | --- | --- |
-| [releases/README.md](releases/README.md) | Danh sách toàn bộ 14 bản dựng sẵn (`stable/` & `unstable/`) + SHA-256 |
-| [CHANGELOG.md](CHANGELOG.md) | Lịch sử đầy đủ từng phiên bản và bản vá (`v0.0` → `v1.6.6`) |
+| [releases/README.md](releases/README.md) | Danh sách toàn bộ 15 bản dựng sẵn (`stable/` & `unstable/`) + SHA-256 |
+| [CHANGELOG.md](CHANGELOG.md) | Lịch sử đầy đủ từng phiên bản và bản vá (`v0.0` → `v1.6.7`) |
 | [docs/INSTALL.md](docs/INSTALL.md) | Hướng dẫn cài OpenCore, build trên CI / máy Mac, sao lưu & khôi phục |
 | [docs/BOOT-FLAGS.md](docs/BOOT-FLAGS.md) | Toàn bộ cờ `boot-args` cho AC 8260 (`hal_iwm`) & Intel BT 4.2 (`-btlelegacy42`) |
 | [docs/TESTED-HARDWARE.md](docs/TESTED-HARDWARE.md) | Cấu hình thử nghiệm thực tế & bảng đối chiếu kết quả các phiên bản |

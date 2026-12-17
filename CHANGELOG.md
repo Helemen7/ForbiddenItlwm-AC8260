@@ -3,12 +3,32 @@
 Lịch sử đầy đủ tất cả các phiên bản và bản vá của nhánh **`ac8260-tahoe`** dành cho **Intel Dual Band Wireless-AC 8260 (`8086:24F3` / `hal_iwm` / `iwm-8000C-36.ucode`) + Intel Bluetooth 4.2 (`8087:0A2B`)** trên **macOS 26.7.3 Tahoe (`25G342`)**.
 
 > **Phân loại kho lưu trữ:**
-> - **Ổn định (`Stable`):** lưu tại [`releases/stable/`](releases/stable/) (`v0.0`, `v1.1`, `v1.2`, `v1.3`, `v1.5`, `v1.6.5`).
-> - **Chưa ổn định / Đang test (`Unstable`):** lưu tại [`releases/unstable/`](releases/unstable/) (`v1.0`, `v1.4`, `v1.6`, `v1.6.1`, `v1.6.2`, `v1.6.3`, `v1.6.4`, `v1.6.6`).
+> - **Ổn định (`Stable`):** lưu tại [`releases/stable/`](releases/stable/) (`v0.0`, `v1.1`, `v1.2`, `v1.3`, `v1.5`, `v1.6.5`, `v1.6.7`).
+> - **Chưa ổn định / Thử nghiệm (`Unstable`):** lưu tại [`releases/unstable/`](releases/unstable/) (`v1.0`, `v1.4`, `v1.6`, `v1.6.1`, `v1.6.2`, `v1.6.3`, `v1.6.4`, `v1.6.6`).
 
 ---
 
-## v1.6.6 — `266a66a` *(Unstable — Đang test thực tế trên SSD)*
+## v1.6.7 — `7e7c9a8` *(Stable — Bản ổn định khuyến nghị hiện tại; build CI `6acea23`)*
+**Tải về:** [`releases/stable/v1.6.7-fix-cmdqid-wedge-7e7c9a8.zip`](releases/stable/v1.6.7-fix-cmdqid-wedge-7e7c9a8.zip)
+
+Sửa dứt điểm lỗi kẹt hàng đợi lệnh firmware (`sc->cmdqid`) làm AirDrop mất sau ~10 phút để rỗi (bắt được từ log thực tế 17 phút trên `v1.6.6`):
+- **Triệt tận gốc rò slot `commandPending` trên command ring (`sc->cmdqid`, 256 slot):**
+  - `include/ItlIwmHelpers.hpp` & `itlwm/hal_iwm/rx.cpp`: thêm `iwmRxPacketCode()` lọc bit `IWM_CMD_FAILED_MSK` (`0x40`) trước khi `switch (code)` (giúp phản hồi lệnh lỗi khớp đúng `case` và nhánh kiểm tra `IWM_CMD_FAILED_MSK` hoạt động đúng thay vì rơi vào `default:`); bỏ biến `handled` bị khai báo ngoài vòng `while` (gây bỏ sót `iwm_cmd_done()` khi gói thông báo lạ ghép chung buffer RX 4 KB với ACK lệnh); luôn gọi `iwm_cmd_done()` với mọi phản hồi `!(qid & 0x80)` (kèm giải phóng `sc_cmd_resp_pkt[idx]` nếu rơi vào `default:`).
+  - Khắc phục hoàn toàn hiện tượng sau 256 lệnh thì `phy.cpp` trả `ENOSPC` cho mọi lệnh host (`te` đứng im tại bội số `256`, `err` tăng +5 mỗi chu kỳ cooldown, `bgfail=1`).
+- **Xử lý sạch `TIME_EVENT_NOTIFICATION` có `status == 0`:**
+  - `include/ItlIwmHelpers.hpp`, `itlwm/hal_iwm/rx.cpp` & `itlwm/hal_iwm/iwm_awdl.cpp`: thêm `iwmTeNotifEndsActive()` và truyền `notif->status` vào `iwm_awdl_time_event_notif()` (kể cả khi thông báo đến sớm lúc `te_pending`), nhả ngay `te_active` nếu firmware không xếp lịch được TE thay vì chờ 1 giây để gửi `ACTION_REMOVE` thừa.
+- **Đánh thức AirDrop nhanh hơn từ trạng thái rỗi mà vẫn giữ `qt=0` cho Wi-Fi:**
+  - `itlwm/hal_iwm/iwm_awdl.cpp` & `if_iwmvar.h`: khi macOS bật lại `awdl0` (`want_awdl_prev`: `0 → 1`) hoặc đổi MI service template (`urgentSync`), mở burst discovery `32 TU / 120 ms` trong 3 giây trong khi vẫn giữ `TIME_QUOTA 128/0` (`qt=0`).
+- **CI & Kiểm thử:**
+  - Thêm unit test cho `iwmRxPacketCode` và `iwmTeNotifEndsActive` trong `tests/iwm_ac8260_helpers.cpp`, thêm `static_assert` khớp `IWM_CMD_FAILED_MSK` ở `ItlIwm.cpp`.
+  - Cập nhật runner GitHub Actions sang `macos-26` (`6acea23`); CI run `49826138679` xanh đủ 11/11 bước.
+- **Kết quả kiểm chứng thực tế trên SSD (Dell Latitude 5410, macOS 26.7.3):**
+  - AirDrop 2 chiều iPad ↔ Mac hoạt động mượt (để rỗi rồi AirDrop lại không còn bị mất hút).
+  - Độ trễ ~1–2 giây khi bật AirDrop từ lúc đang rỗi là chủ đích thiết kế (`16 TU / 1000–1500 ms`, `qt=0`) để giữ Wi-Fi ổn định tuyệt đối.
+
+---
+
+## v1.6.6 — `266a66a` *(Unstable — Đã nâng cấp lên `v1.6.7`)*
 **Tải về:** [`releases/unstable/v1.6.6-clean-rx-coex-266a66a.zip`](releases/unstable/v1.6.6-clean-rx-coex-266a66a.zip)
 
 Sửa đồng thời 4 nguyên nhân gốc tìm thấy từ log thực tế trên `v1.6.5` (cả ở nhà sóng 5 GHz yếu `-85 dBm` lẫn phòng đông 8 thiết bị Apple):
@@ -21,11 +41,14 @@ Sửa đồng thời 4 nguyên nhân gốc tìm thấy từ log thực tế trê
   - `itlwm/hal_iwm/iwm_awdl.cpp`: chỉ gói **unicast** AWDL gửi đúng tới địa chỉ `awdl_addr` của Mac mới kích hoạt `last_data_us`, `bulk` và `TIME_QUOTA 64/64`; gói multicast mDNS nền hay truyền AirDrop giữa hai máy lạ vẫn chuyển lên `awdl0` (với multicast) nhưng không chiếm sóng Wi-Fi. Không để `urgentSync` (làm mới MI template nền) hay `handshakeActive` đẩy `TIME_QUOTA` sang `64/64`; tắt phase-lock `320 ms` lúc hoàn toàn rỗi.
 - **Giảm nhảy kênh lúc rỗi khi Wi-Fi sóng yếu (`SlowWiFiDnsFailure` / `DPS Symptoms`):**
   - `include/ItlIwmHelpers.hpp` & `itlwm/hal_iwm/iwm_awdl.cpp`: tăng chu kỳ AWDL rỗi từ `500 ms` lên `1000 ms`, và tự giãn thành `1500 ms` khi STA RSSI `< -78 dBm` (`~1.1%` airtime). Khi vừa mở AirDrop / có BLE wake, lập tức bật lại nhịp nhanh `28–120 ms`.
-- **Kiểm thử:** bổ sung unit test cho `isAwdlPromiscControlShort`, `isAwdlPromiscForeignProtected`, trùng kênh `149/44` và `weakStaRssi` trong `tests/iwm_ac8260_helpers.cpp` (CI `49790044047` xanh 11/11 bước).
+- **Kiểm thử & Kết quả đo 17 phút trên SSD:**
+  - Unit test bổ sung cho `isAwdlPromiscControlShort`, `isAwdlPromiscForeignProtected`, trùng kênh `149/44` và `weakStaRssi` (CI `49790044047` xanh 11/11 bước).
+  - Đo thực tế 17 phút (`ch=149`, RSSI `-71..-84 dBm`): `ItlwmRxErrors` giảm **4,447×** từ `53,368` xuống **`12`** / `157,326` gói (`CCMP replay = 0`, `too short = 0`, `wrong BSS = 0`), 0 lần rớt Wi-Fi, 0 `DPS Symptoms`, AirDrop `r=144M` (`99.96%` RX / `99.87%` TX ACK).
+  - **Vấn đề phát hiện (đã sửa ở `v1.6.7`):** sau khi truyền AirDrop xong và để rỗi ~10 phút, rò slot `commandPending` trên `sc->cmdqid` làm `te` đóng băng tại `1536/1525` (`err=60→65`, `bgfail=1`), khiến AirDrop không hiện lại cho tới khi tắt/bật Wi-Fi.
 
 ---
 
-## v1.6.5 — `094cd7b` *(Stable — Bản ổn định khuyến nghị hiện tại)*
+## v1.6.5 — `094cd7b` *(Stable)*
 **Tải về:** [`releases/stable/v1.6.5-soft-cooldown-094cd7b.zip`](releases/stable/v1.6.5-soft-cooldown-094cd7b.zip)
 
 - **Xoá hoàn toàn crash firmware `fw=3` và tự tắt vĩnh viễn AWDL (`rec=16 → off`):**

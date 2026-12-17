@@ -31,7 +31,8 @@ Toàn bộ kết quả đo đạc của nhánh **`ForbiddenItlwm-AC8260`** đư�
 | **v1.6.3** | `f2c554a` | `unstable/` | **`144 Mbps`** | Kẹt `qt=2` do beacon nền → nghẽn 2.4 GHz / treo card (`quạt xám !`). |
 | **v1.6.4** | `31ea604` | `unstable/` | **`144 Mbps`** | Wi-Fi 2.4 GHz ổn nhờ `128/0` idle, nhưng live teardown gây `fw=3` và `rec=16 → off`. |
 | **v1.6.5** | `094cd7b` | `stable/` | **`144 Mbps`** | **Đo thực tế 29 phút:** `te=4038/4038 err=0 rec=0 bp=0 fw=0`, scan `19/19`, AirDrop `99.9%` RX / `99.6%` TX ACK, 20+ phút liền không rớt Wi-Fi. |
-| **v1.6.6** | `266a66a` | `unstable/` *(đang test)* | **`144 Mbps`** | CI xanh 11/11; xoá 53k lỗi RX giả (`CCMP replay`, `too short`, hàng xóm `PROMISC`), sửa trùng kênh `149`, chống phòng đông bật `qt=2`, giãn idle `1000/1500 ms`. |
+| **v1.6.6** | `266a66a` | `unstable/` | **`144 Mbps`** | **Đo thực tế 17 phút:** `ItlwmRxErrors` giảm `53,368 → 12` (`CCMP replay=0`, `too short=0`), 0 rớt Wi-Fi, AirDrop `99.96%` RX / `99.87%` TX ACK; phát hiện kẹt `cmdqid` sau ~10p rỗi (`te=1536/1525`, `err=60→65`, `bgfail=1`). |
+| **v1.6.7** | `7e7c9a8` *(CI `6acea23`)* | `stable/` *(khuyên dùng)* | **`144 Mbps`** | **Đang dùng hằng ngày trên SSD:** sửa triệt để kẹt `cmdqid` + `TIME_EVENT_NOTIFICATION` `status=0` + burst đánh thức 3s (`qt=0`); AirDrop 2 chiều mượt (trễ ~1–2 s lúc rỗi do ưu tiên Wi-Fi), tiếp tục theo dõi dài ngày. |
 
 ## Khả năng mở rộng sang các card `hal_iwm` khác
 

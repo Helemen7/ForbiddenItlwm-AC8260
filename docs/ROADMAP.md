@@ -4,10 +4,8 @@ Kế hoạch phát triển và kiểm chứng tiếp theo cho nhánh **`hal_iwm`
 
 ## Đang thực hiện
 
-- **Xác thực phần cứng `v1.6.6` (`266a66a`) → đưa vào `releases/stable/`:**
-  - Xác nhận `ItlwmRxErrors` (`CCMP replay`, `too short`, lỗi hàng xóm `PROMISC`) giảm sát `0` trên `en1`.
-  - Xác nhận phòng đông nhiều thiết bị Apple (và STA cùng kênh `149`) giữ `qt=0`, `err=0`, `rec=0`, không còn DJ 1–2 phút.
-  - Xác nhận phản xạ nhận diện AirDrop 2 chiều vẫn nhanh và đạt `144M` với chu kỳ rỗi `1000/1500 ms`.
+- **Theo dõi sử dụng dài ngày `v1.6.7` (`7e7c9a8` — Stable):**
+  - Kiểm chứng rảnh lâu (>30 phút – vài giờ) và chu kỳ Sleep / Wake lặp lại để chắc chắn không còn hiện tượng kẹt `cmdqid` hay hụt nhịp đánh thức AirDrop.
 
 ## Sắp tới
 
@@ -25,7 +23,8 @@ Kế hoạch phát triển và kiểm chứng tiếp theo cho nhánh **`hal_iwm`
 
 ## Đã hoàn thành gần đây
 
-- **`v1.6.6` (`266a66a`):** xoá ~53k lỗi RX giả (`CCMP replay` + `too short` + gói mã hoá hàng xóm), sửa đụng kênh `149`, chống phòng đông bật nhầm `qt=2`, giãn idle `1000/1500 ms`.
+- **`v1.6.7` (`7e7c9a8` — Stable):** sửa triệt để kẹt command ring `sc->cmdqid` (`IWM_CMD_FAILED_MSK` + bỏ `handled` ngoài vòng lặp + luôn gọi `iwm_cmd_done()`), xử lý `TIME_EVENT_NOTIFICATION` `status=0` và burst đánh thức 3 giây (`qt=0`); AirDrop 2 chiều hoạt động mượt.
+- **`v1.6.6` (`266a66a`):** xoá 53k lỗi RX giả (`53,368 → 12`), sửa đụng kênh `149`, chống phòng đông bật nhầm `qt=2`, giãn idle `1000/1500 ms` (0 rớt Wi-Fi, 0 `DPS Symptoms`).
 - **`v1.6.5` (`094cd7b` — Stable):** thay live teardown bằng soft cooldown `5/15/30 s`, loại bỏ hoàn toàn `fw=3` và `rec=16 → off`, đạt `144M` ổn định (`err=0 rec=0 fw=0`).
 - **`v1.6.4` (`31ea604`):** đưa idle quota về `128/0` (`qt=0`) ưu tiên 100% STA Wi-Fi.
 - **`v1.2`–`v1.5`:** hoàn thiện AirDrop 2 chiều 130–144 Mbps, tự phục hồi lỗi TE và lá chắn Wi-Fi.
