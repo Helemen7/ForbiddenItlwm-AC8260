@@ -16,6 +16,7 @@
 #include <net80211/ieee80211_priv.h>
 #include <crypto/sha1.h>
 #include <WCLScanDiag.hpp>
+#include <ItlInfraReport.hpp>
 
 extern IOCommandGate *_fCommandGate;
 
@@ -37,6 +38,11 @@ const char *wclMessageName(uint32_t id)
         case AirportWCL::LinkStatus: return "LinkStatus";
         case AirportWCL::Deauth: return "Deauth";
         case AirportWCL::ScanDone: return "ScanDone";
+        case AirportWCL::RoamStart: return "RoamStart";
+        case AirportWCL::RoamPrep: return "RoamPrep";
+        case AirportWCL::Reassoc: return "Reassoc";
+        case AirportWCL::RoamDone: return "RoamDone";
+        case AirportWCL::ReassocFail: return "ReassocFail";
         default: return nullptr;
     }
 }
@@ -173,7 +179,11 @@ bool AirportItlwmSkywalkInterface::initWCL()
     joinTimer = IOTimerEventSource::timerEventSource(this, wclJoinTimeout);
     if (!joinTimer)
         return false;
-    return instance->getWorkQueue()->addEventSource(joinTimer) == kIOReturnSuccess;
+    roamTimer = IOTimerEventSource::timerEventSource(this, wclRoamTimer);
+    if (!roamTimer)
+        return false;
+    return instance->getWorkQueue()->addEventSource(joinTimer) == kIOReturnSuccess &&
+        instance->getWorkQueue()->addEventSource(roamTimer) == kIOReturnSuccess;
 }
 
 bool AirportItlwmSkywalkInterface::canUseCommandGate() const
@@ -197,6 +207,13 @@ void AirportItlwmSkywalkInterface::stopWCL()
             joinTimer->getWorkLoop()->removeEventSource(joinTimer);
         OSSafeReleaseNULL(joinTimer);
     }
+    if (roamTimer) {
+        roamTimer->cancelTimeout();
+        if (roamTimer->getWorkLoop())
+            roamTimer->getWorkLoop()->removeEventSource(roamTimer);
+        OSSafeReleaseNULL(roamTimer);
+    }
+    wclRoam.finish(false, 0);
     if (scanSource)
         scanSource->cancelTimeout();
     scanPending = joinPending = false;
@@ -205,6 +222,7 @@ void AirportItlwmSkywalkInterface::stopWCL()
     if (fHalService) {
         ieee80211com *ic = fHalService->get80211Controller();
         ic->ic_wcl_join_requested = false;
+        ic->ic_wcl_roam = false;
         ic->ic_wcl_scan_requested = false;
         ic->ic_wcl_scan_active = false;
         ic->ic_wcl_scan_ssid_length = 0;
@@ -275,7 +293,7 @@ IOReturn AirportItlwmSkywalkInterface::wclCommand(OSObject *owner, void *a0, voi
     // Trace the join, scan, leave, key and lifecycle commands; the channel, counter and BSS copies are polled.
     const uintptr_t command = uintptr_t(a1);
     const IOReturn result = wclCommandBody(owner, a0, a1, a2);
-    if (command <= 4 || (command >= 8 && command <= 12))
+    if (command <= 4 || (command >= 8 && command <= 12) || command == 19)
         itlWCLTrace('<', uint32_t(command), uint32_t(result), command == 12 ? uint32_t(uintptr_t(a2)) : 0);
     return result;
 }
@@ -287,6 +305,9 @@ IOReturn AirportItlwmSkywalkInterface::wclCommandBody(OSObject *, void *a0, void
         return kIOReturnNotReady;
     switch (uintptr_t(a1)) {
         case 18: self->publishEarlyBssid(); return kIOReturnSuccess;
+        case 19: return self->beginWCLRoam(a2);
+        case 20: return self->takeWCLRoamLink(a2 != nullptr);
+        case 21: self->finishWCLRoamScan(); return kIOReturnSuccess;
         case 13: return self->copyWCLChannels(a2);
         case 16: {  // getWCL_VALID_CHANNEL_COUNT, under the gate (audit ST04)
             auto *count = static_cast<unsigned long *>(a2);
@@ -445,7 +466,7 @@ IOReturn AirportItlwmSkywalkInterface::startWCLScan(apple80211ScanRequest *reque
     // broke Instant Hotspot: airportd's directed scan for the phone's network was refused ten times in a
     // row while auto-join's 38-channel scan ran, and the join gave up (2026-11-13 10:36).
     const bool preempt = scanPending && !joinPending && ic->ic_state == IEEE80211_S_SCAN;
-    if (!preempt && (scanPending || joinPending || (ic->ic_flags & IEEE80211_F_BGSCAN))) {
+    if (wclRoam.active() || (!preempt && (scanPending || joinPending || (ic->ic_flags & IEEE80211_F_BGSCAN)))) {
         ++(scanPending ? wclScanStats.busyPending : joinPending ? wclScanStats.busyJoin : wclScanStats.busyBgscan);
         return kIOReturnBusy;
     }
@@ -629,6 +650,12 @@ void AirportItlwmSkywalkInterface::publishWCLBeacon(const ieee80211_node *node, 
             memcpy(wclBssInfo, metadata, messageSize);
         }
     }
+    if (wclRoam.phase == AirportWCL::Roam::Phase::Scan && messageSize <= sizeof(wclRoamBssInfo) &&
+        AirportWCL::sameSsid(node->ni_essid, node->ni_esslen, ic->ic_des_essid, ic->ic_des_esslen) &&
+        wclRoam.offer(node->ni_bssid, joinBSSID, channel, metadata->rssi)) {
+        bzero(wclRoamBssInfo, sizeof(wclRoamBssInfo));
+        memcpy(wclRoamBssInfo, metadata, messageSize);
+    }
     // A directed scan that was asked for by name teaches the driver the name
     // of the network it found. The beacons of a hidden network do not carry
     // that name, so without remembering it the scan results of that network
@@ -780,6 +807,8 @@ IOReturn AirportItlwmSkywalkInterface::startWCLJoin(AirportWCL::JoinRequest &joi
     bool enterprise = auth == AirportWCL::LegacyAuth::Enterprise;
     bool supported = auth != AirportWCL::LegacyAuth::Invalid;
     ieee80211com *ic = fHalService->get80211Controller();
+    if (supported && wclRoam.active())
+        abandonWCLRoam(false, "a join replaced it");
     // Applying a private MAC restarts firmware asynchronously. WCL can issue
     // the association before that restart has completed; keep one request
     // until the HAL reports READY rather than making the user retry it.
@@ -976,6 +1005,8 @@ void AirportItlwmSkywalkInterface::wclJoinTimeout(OSObject *owner, IOTimerEventS
 IOReturn AirportItlwmSkywalkInterface::leaveWCLNetwork()
 {
     ieee80211com *ic = fHalService->get80211Controller();
+    if (wclRoam.active())
+        abandonWCLRoam(false, "macOS left the network");
     portAuthorized = false;
     updateWCLLinkQuality(true);
     joinPending = false;
@@ -1135,6 +1166,225 @@ void AirportItlwmSkywalkInterface::handleWCLLink(bool up)
     updateWCLLinkQuality(true);
 }
 
+IOReturn AirportItlwmSkywalkInterface::setWCL_REASSOC(apple80211_reassoc *request)
+{
+    if (!canUseCommandGate())
+        return kIOReturnNotReady;
+    return _fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(19), request);
+}
+
+IOReturn AirportItlwmSkywalkInterface::beginWCLRoam(const void *data)
+{
+    AirportWCL::ReassocRequest request;
+    if (!AirportWCL::decodeReassoc(data, 0xbc, request))
+        return kIOReturnBadArgument;
+    ieee80211com *ic = fHalService->get80211Controller();
+    // An 802.1X network needs macOS's supplicant for the new access point, which only a join starts.
+    if (ic->ic_wcl_enterprise)
+        return kIOReturnUnsupported;
+    if (!roamTimer || !(ic->ic_if.if_flags & IFF_RUNNING) || ic->ic_state != IEEE80211_S_RUN || !portAuthorized ||
+        !wclBssValid || !ic->ic_wcl_join_requested)
+        return kIOReturnNotReady;
+    bool usable = false;
+    for (unsigned channel = 1; channel <= IEEE80211_CHAN_MAX; ++channel)
+        usable |= ic->ic_channels[channel].ic_flags &&
+            AirportWCL::scanChannelSelected(request.channels, true, channel);
+    if (!usable)
+        return kIOReturnUnsupported;
+    const uint32_t now = wclUptimeMs();
+    if (joinPending || wclRoam.refused(now))
+        return kIOReturnBusy;
+    wclRoam.begin(request, now);
+    wclRoamBeganMs = now;
+    publishWCLRoam("asked");
+    roamTimer->setTimeoutMS(1);
+    return kIOReturnSuccess;
+}
+
+void AirportItlwmSkywalkInterface::wclRoamTimer(OSObject *owner, IOTimerEventSource *)
+{
+    auto self = OSDynamicCast(AirportItlwmSkywalkInterface, owner);
+    if (self && !self->wclStopping && self->fHalService)
+        self->stepWCLRoam();
+}
+
+void AirportItlwmSkywalkInterface::stepWCLRoam()
+{
+    using Step = AirportWCL::Roam::Step;
+    ieee80211com *ic = fHalService->get80211Controller();
+    AirportWCL::Roam::Net net = {};
+    net.down = !(ic->ic_if.if_flags & IFF_RUNNING) || ic->ic_state == IEEE80211_S_INIT;
+    net.scanning = scanPending || (ic->ic_flags & IEEE80211_F_BGSCAN);
+    net.onTarget = ic->ic_bss && IEEE80211_ADDR_EQ(ic->ic_bss->ni_bssid, wclRoam.target);
+    net.switchQueued = ieee80211_wcl_switch_queued(ic);
+    net.searching = ic->ic_state == IEEE80211_S_SCAN;
+    switch (wclRoam.tick(wclUptimeMs(), net)) {
+        case Step::StartScan:
+            setWCLRoamScan(wclRoam.request.channels);
+            ieee80211_begin_bgscan(&ic->ic_if);
+            if (!(ic->ic_flags & IEEE80211_F_BGSCAN))
+                setWCLRoamScan(nullptr);
+            break;
+        case Step::ForceSwitch:
+            ieee80211_wcl_switch_now(ic);
+            break;
+        case Step::GoBack: {
+            // The old access point's channel only: it was there seconds ago, and a full scan takes seconds.
+            uint8_t channels[32] = {};
+            const uint8_t channel = reinterpret_cast<const AirportWCL::BeaconMetadata *>(wclBssInfo)->channel;
+            channels[channel / 8] = uint8_t(1U << (channel % 8));
+            ic->ic_wcl_roam = false;
+            memcpy(ic->ic_des_bssid, joinBSSID, sizeof(joinBSSID));
+            setWCLRoamScan(channels);
+            publishWCLRoam("new access point failed, going back");
+            ieee80211_new_state(ic, IEEE80211_S_SCAN, -1);
+            break;
+        }
+        case Step::Fail: {
+            const bool scanned = wclRoam.phase == AirportWCL::Roam::Phase::Scan;
+            abandonWCLRoam(!scanned, scanned ? "no access point heard" : "net80211 refused the access point");
+            return;
+        }
+        case Step::GiveUp:
+            abandonWCLRoam(true, "link lost");
+            return;
+        case Step::None:
+            break;
+    }
+    if (wclRoam.active() && roamTimer)
+        roamTimer->setTimeoutMS(AirportWCL::Roam::kTickMs);
+}
+
+// Limits net80211's scans to these channels and the network's name; none ends the limit.
+void AirportItlwmSkywalkInterface::setWCLRoamScan(const uint8_t *channels)
+{
+    ieee80211com *ic = fHalService->get80211Controller();
+    ic->ic_wcl_scan_requested = ic->ic_wcl_scan_active = ic->ic_wcl_scan_restricted = channels != nullptr;
+    ic->ic_wcl_scan_ssid_length = channels ? uint8_t(ic->ic_des_esslen) : 0;
+    if (!channels)
+        return;
+    memcpy(ic->ic_wcl_scan_ssid, ic->ic_des_essid, sizeof(ic->ic_wcl_scan_ssid));
+    memcpy(ic->ic_wcl_scan_channels, channels, sizeof(ic->ic_wcl_scan_channels));
+}
+
+void AirportItlwmSkywalkInterface::finishWCLRoamScan()
+{
+    setWCLRoamScan(nullptr);
+    if (!wclRoam.scanDone(wclUptimeMs()))
+        return;
+    ieee80211com *ic = fHalService->get80211Controller();
+    memcpy(ic->ic_des_bssid, wclRoam.target, sizeof(wclRoam.target));
+    ic->ic_wcl_roam = true;
+    AirportWCL::RoamStartEvent start = {0, 0xe0820c06, 0};     // Broadcom's reason 6: a directed roam
+    wclPost(AirportWCL::RoamStart, &start, sizeof(start), true);
+    publishWCLRoam("switching");
+}
+
+bool AirportItlwmSkywalkInterface::wclRoamTakesLink(bool up)
+{
+    if (!wclRoam.active() || !canUseCommandGate())
+        return false;
+    return _fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(20),
+                                    reinterpret_cast<void *>(uintptr_t(up))) == kIOReturnSuccess;
+}
+
+// kIOReturnSuccess: the roam used the link change up. Anything else: macOS gets it as always.
+IOReturn AirportItlwmSkywalkInterface::takeWCLRoamLink(bool up)
+{
+    ieee80211com *ic = fHalService->get80211Controller();
+    if (!wclRoam.active())
+        return kIOReturnNotReady;
+    if (!up) {
+        if (!wclRoam.switching() || ic->ic_state == IEEE80211_S_INIT) {
+            abandonWCLRoam(false, "link lost before the switch");
+            return kIOReturnNotReady;
+        }
+        wclRoam.linkHeld = true;
+        portAuthorized = false;
+        return kIOReturnSuccess;
+    }
+    if (!wclRoam.linkHeld || !ic->ic_bss)
+        return kIOReturnNotReady;
+    const int rssi = wclRoam.targetRssi;
+    const bool moved = wclRoam.arrived(ic->ic_bss->ni_bssid, wclUptimeMs());
+    if (moved) {
+        memcpy(joinBSSID, wclRoam.target, sizeof(joinBSSID));
+        memcpy(wclBssInfo, wclRoamBssInfo, sizeof(wclBssInfo));
+        wclAssociatedBeacons = 0;
+        bzero(wclBeaconInfo, sizeof(wclBeaconInfo));
+        setCurrentApAddress(reinterpret_cast<ether_addr *>(joinBSSID));
+    }
+    closeWCLRoam();
+    portAuthorized = true;
+    wclLqmLastPostNs = 0;
+    AirportWCL::RoamDoneEvent done = {};
+    if (moved) {
+        AirportWCL::RoamPrepEvent prep = {};
+        memcpy(prep.bssid, joinBSSID, sizeof(prep.bssid));
+        prep.rssi = int16_t(rssi);
+        wclPost(AirportWCL::RoamPrep, &prep, sizeof(prep), true);
+        AirportWCL::ReassocEvent reassoc = {};
+        wclPost(AirportWCL::Reassoc, &reassoc, sizeof(reassoc), true);
+        // WCL reads the new access point from the driver on this message and announces the new BSSID.
+        AirportWCL::LinkStatusEvent link = {};
+        memcpy(link.bssid, joinBSSID, sizeof(link.bssid));
+        link.up = 1;
+        link.reason = 255;
+        wclLinkIndicated = true;
+        wclPost(AirportWCL::LinkStatus, &link, sizeof(link), true);
+    } else {
+        done.status = ItlInfra::Roam::kFailed;
+    }
+    wclPost(AirportWCL::RoamDone, &done, sizeof(done), true);
+    if (!moved)
+        wclPost(AirportWCL::ReassocFail, nullptr, 0, true);
+    updateWCLLinkQuality(true);
+    publishWCLRoam(moved ? "done" : "back on the old access point");
+    return kIOReturnSuccess;
+}
+
+// Ends the roam's hold on net80211. The access point wanted from now on is the one macOS knows.
+void AirportItlwmSkywalkInterface::closeWCLRoam()
+{
+    ieee80211com *ic = fHalService->get80211Controller();
+    if (roamTimer)
+        roamTimer->cancelTimeout();
+    ic->ic_wcl_roam = false;
+    if (!scanPending)
+        setWCLRoamScan(nullptr);
+    ieee80211_wcl_switch_cancel(ic);
+    memcpy(ic->ic_des_bssid, joinBSSID, sizeof(joinBSSID));
+}
+
+void AirportItlwmSkywalkInterface::abandonWCLRoam(bool penalty, const char *why)
+{
+    const bool held = wclRoam.linkHeld, started = wclRoam.switching();
+    ++(started ? wclRoam.lost : wclRoam.notFound);
+    wclRoam.finish(penalty, wclUptimeMs());
+    closeWCLRoam();
+    if (started) {
+        AirportWCL::RoamDoneEvent done = {};
+        done.status = ItlInfra::Roam::kFailed;
+        wclPost(AirportWCL::RoamDone, &done, sizeof(done), true);
+    }
+    wclPost(AirportWCL::ReassocFail, nullptr, 0, true);
+    publishWCLRoam(why);
+    // The link went down during the switch and macOS wasn't told. Now it is.
+    if (held)
+        instance->setLinkStatus(kIONetworkLinkValid);
+}
+
+// ItlwmWCLRoam: how macOS's requests to change access point ended. No addresses or names.
+void AirportItlwmSkywalkInterface::publishWCLRoam(const char *last)
+{
+    char text[200];
+    snprintf(text, sizeof(text),
+             "asked %u: done %u, returned %u, lost %u, not found %u; last: %s after %u ms, scans %u, rssi %d",
+             wclRoam.requests, wclRoam.done, wclRoam.returned, wclRoam.lost, wclRoam.notFound, last,
+             wclUptimeMs() - wclRoamBeganMs, wclRoam.scans, wclRoam.targetRssi);
+    instance->setProperty("ItlwmWCLRoam", text);
+}
+
 void AirportItlwmSkywalkInterface::handleWCLEvent(int code, void *data)
 {
     if (code != IEEE80211_EVT_BEACON && code != IEEE80211_EVT_SCAN_DONE)
@@ -1262,6 +1512,7 @@ void AirportItlwmSkywalkInterface::handleWCLEvent(int code, void *data)
                 }
             }
             if (scanPending || joinPending || ic->ic_state == IEEE80211_S_SCAN ||
+                wclRoam.phase == AirportWCL::Roam::Phase::Scan ||
                 (portAuthorized && IEEE80211_ADDR_EQ(beacon->node->ni_bssid, joinBSSID))) {
                 if (scanPending)
                     ++wclScanStats.beaconsWhilePending;
@@ -1334,6 +1585,9 @@ void AirportItlwmSkywalkInterface::handleWCLEvent(int code, void *data)
                     scanCompleted = true;
                     scanSource->setTimeoutMS(0);
                 }
+            } else if (wclRoam.phase == AirportWCL::Roam::Phase::Scan && canUseCommandGate()) {
+                // Before ieee80211_end_scan() goes on: it chooses the access point named here.
+                _fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(21));
             }
             break;
         case IEEE80211_EVT_STA_ASSOC_DONE:
@@ -1349,6 +1603,9 @@ void AirportItlwmSkywalkInterface::handleWCLEvent(int code, void *data)
             }
             break;
         case IEEE80211_EVT_STA_DEAUTH: {
+            // While switching, net80211 tries again or the roam's time runs out; macOS keeps the link.
+            if (wclRoam.switching())
+                break;
             portAuthorized = false;
             updateWCLLinkQuality(true);
             AirportWCL::DeauthEvent event = {};

@@ -1225,25 +1225,78 @@ ieee80211_node_switch_bss(struct ieee80211com *ic, struct ieee80211_node *ni)
     }
     
     curbs = ieee80211_find_node(ic, sba->cur_macaddr);
-    if (curbs == NULL) {
+    if (curbs == NULL
+#ifdef AIRPORT_WCL
+        /* The scan covered only the requested channels, so the old access point needn't be in the table. */
+        && !ic->ic_wcl_roam
+#endif
+        ) {
         free(sba);
         ic->ic_flags &= ~IEEE80211_F_BGSCAN;
         ieee80211_new_state(ic, IEEE80211_S_SCAN, -1);
         return;
     }
     
-    if (ifp->if_flags & IFF_DEBUG) {
+    if ((ifp->if_flags & IFF_DEBUG) && curbs != NULL) {
         XYLog("%s: roaming from %s chan %d ",
               ifp->if_xname, ether_sprintf(curbs->ni_macaddr),
               ieee80211_chan2ieee(ic, curbs->ni_chan));
         XYLog("to %s chan %d\n", ether_sprintf(selbs->ni_macaddr),
               ieee80211_chan2ieee(ic, selbs->ni_chan));
     }
-    ieee80211_node_newstate(curbs, IEEE80211_STA_CACHE);
+    if (curbs != NULL)
+        ieee80211_node_newstate(curbs, IEEE80211_STA_CACHE);
     IEEE80211_ADDR_COPY(ic->ic_roam_target, selbs->ni_macaddr);
     ic->ic_roam_starts++;
     ieee80211_node_join_bss(ic, selbs); /* frees arg and ic->ic_bss */
 }
+
+#ifdef AIRPORT_WCL
+/*
+ * Whether ieee80211_end_scan() has chosen another access point and the switch
+ * waits for the last reference to the old one.
+ */
+int
+ieee80211_wcl_switch_queued(struct ieee80211com *ic)
+{
+    return ic->ic_bss != NULL &&
+        ic->ic_bss->ni_unref_cb == ieee80211_node_switch_bss;
+}
+
+/*
+ * Switch without waiting any longer. ic_bss's reference count starts from
+ * whatever the copied node had, so it isn't certain to reach zero.
+ */
+void
+ieee80211_wcl_switch_now(struct ieee80211com *ic)
+{
+    struct ieee80211_node *ni = ic->ic_bss;
+    
+    if (!ieee80211_wcl_switch_queued(ic))
+        return;
+    ieee80211_node_switch_bss(ic, ni);
+    /* As ieee80211_release_node(): the callback has freed its argument. */
+    ni->ni_unref_cb = NULL;
+    ni->ni_unref_arg = NULL;
+    ni->ni_unref_arg_size = 0;
+}
+
+/* Drop a queued switch: the station stays where it is. */
+void
+ieee80211_wcl_switch_cancel(struct ieee80211com *ic)
+{
+    struct ieee80211_node *ni = ic->ic_bss;
+    
+    if (!ieee80211_wcl_switch_queued(ic))
+        return;
+    ni->ni_unref_cb = NULL;
+    free(ni->ni_unref_arg);
+    ni->ni_unref_arg = NULL;
+    ni->ni_unref_arg_size = 0;
+    ic->ic_flags &= ~IEEE80211_F_BGSCAN;
+    ic->ic_xflags &= ~IEEE80211_F_TX_MGMT_ONLY;
+}
+#endif
 
 void
 ieee80211_node_join_bss(struct ieee80211com *ic, struct ieee80211_node *selbs, int force_reauth)
@@ -1515,6 +1568,11 @@ ieee80211_end_scan(struct _ifnet *ifp)
 #endif
     if (ni == NULL) {
         DPRINTF(("no scan candidate\n"));
+#ifdef AIRPORT_WCL
+        /* A background scan limited to a few channels can hear nothing at all. It's over all the same. */
+        if (bgscan)
+            ic->ic_flags &= ~(IEEE80211_F_BGSCAN | IEEE80211_F_DISABLE_BG_AUTO_CONNECT);
+#endif
     notfound:
         
 #ifndef IEEE80211_STA_ONLY
@@ -1558,7 +1616,11 @@ ieee80211_end_scan(struct _ifnet *ifp)
         }
         
         /* AP disappeared? Should not happen. */
-        if (selbs == NULL || curbs == NULL) {
+        if (selbs == NULL || (curbs == NULL
+#ifdef AIRPORT_WCL
+            && !ic->ic_wcl_roam
+#endif
+            )) {
             ic->ic_flags &= ~IEEE80211_F_BGSCAN;
             XYLog("%s %d AP disappeared? Should not happen.\n", __FUNCTION__, __LINE__);
             goto notfound;
@@ -1621,7 +1683,7 @@ ieee80211_end_scan(struct _ifnet *ifp)
          * Install a callback which will switch us to the new AP once
          * all dispatched frames have been processed by hardware.
          */
-        IEEE80211_ADDR_COPY(arg->cur_macaddr, curbs->ni_macaddr);
+        IEEE80211_ADDR_COPY(arg->cur_macaddr, ic->ic_bss->ni_macaddr);
         IEEE80211_ADDR_COPY(arg->sel_macaddr, selbs->ni_macaddr);
         ic->ic_bss->ni_unref_arg = arg;
         ic->ic_bss->ni_unref_arg_size = sizeof(*arg);

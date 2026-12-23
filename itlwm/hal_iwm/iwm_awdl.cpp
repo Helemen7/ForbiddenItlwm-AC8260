@@ -13,6 +13,7 @@
 #include <AWDLElection.hpp>
 #include <AWDLProbePolicy.hpp>
 #include <AWDLTxBurst.hpp>
+#include <AWDLBlockAck.hpp>
 
 static_assert(ItlIwmAC8260::awdlVht80CtrlPos(149) == IWM_PHY_VHT_CTRL_POS_2_BELOW, "ch 149 VHT80 ctrl_pos drift");
 static_assert(ItlIwmAC8260::awdlVht80CtrlPos(44) == IWM_PHY_VHT_CTRL_POS_1_ABOVE, "ch 44 VHT80 ctrl_pos drift");
@@ -26,6 +27,7 @@ extern bool itlAWDLBuildAllowed();
 extern void itlAWDLSetFixedChannel(unsigned ch);
 extern void itlAWDLSetChannelClass(unsigned cls);
 extern void itlAWDLSetExternalClock(const ItlAWDL::ElectionAdvert *advert, const ItlAWDL::Clock *clock, uint64_t nowUS);
+extern void itlAWDLSetExternalAw(const ItlAWDL::ExternalAw *aw);
 extern int itlAWDLNoteCardStreams(const struct ieee80211com *ic);
 extern IOReturn itlAWDLReceiveAction(IOEthernetController *owner, mbuf_t packet, size_t frameLength,
                                      uint32_t channel, int32_t rssi);
@@ -39,7 +41,11 @@ extern void itlAWDLResetExternalData();
 extern volatile uint32_t itlAWDLSyncOn;
 extern volatile uint32_t itlAWDLUmiPending, itlAWDLUmiGo;
 extern volatile uint64_t itlAWDLTemplateChangeUS;
+extern void itlAWDLUmiTxResult(IOEthernetController *owner, const uint8_t *peer, bool acked);
+extern bool itlAWDLUmiRearm(IOEthernetController *owner, const uint8_t *peer, uint64_t nowUS);
 extern volatile int itlAWDLForceMI;
+extern uint8_t itlAWDLPlanChannels[16];
+extern volatile uint32_t itlAWDLPlanVersion;
 extern volatile uint32_t itlAWDLSelfMetric, itlAWDLSelfCounter, itlAWDLSelfKnown;
 extern volatile uint32_t itlAWDLSelfElectionId, itlAWDLSelfElectionIdKnown;
 extern volatile int32_t itlAWDLElectionRssiFromMacOS;
@@ -115,6 +121,86 @@ static uint64_t iwmAwdlNowUS()
     clock_get_uptime(&uptime);
     absolutetime_to_nanoseconds(uptime, &ns);
     return ns / 1000ULL;
+}
+
+// llw0 (Sidecar, Continuity Camera) carried a frame within the last 1.5 s: AWDL then gets its bulk-transfer airtime.
+static constexpr uint64_t kIwmAwdlLlwLeaseUS = 1500000ULL;
+static volatile uint64_t iwmAwdlLlwUntilUS;
+#if defined(ITL_AWDL_NATIVE)
+void itlAWDLTouchLlwTraffic()
+{
+    __atomic_store_n(&iwmAwdlLlwUntilUS, iwmAwdlNowUS() + kIwmAwdlLlwLeaseUS, __ATOMIC_RELAXED);
+}
+#endif
+static bool iwmAwdlLlwActive(uint64_t nowUS)
+{
+    return nowUS < __atomic_load_n(&iwmAwdlLlwUntilUS, __ATOMIC_RELAXED);
+}
+
+// The unicast master indication (UMI) in flight. IO80211 registers Sidecar's real-time traffic only after the driver
+// reports that the peer acked it, so a missed one is sent again until rearmUnicastMI gives up.
+static constexpr uint64_t kIwmAwdlUmiRetryGapUS = 20000ULL;
+static struct {
+    bool active;
+    int slot;
+    uint8_t peer[6];
+    uint64_t notBeforeUS;
+} iwmAwdlUmi;
+
+static void iwmAwdlUmiDone(IOEthernetController *owner, bool acked, bool mayRetry)
+{
+    if (!iwmAwdlUmi.active)
+        return;
+    iwmAwdlUmi.active = false;
+#if defined(ITL_AWDL_NATIVE)
+    const uint64_t nowUS = iwmAwdlNowUS();
+    if (!acked && mayRetry && itlAWDLUmiRearm(owner, iwmAwdlUmi.peer, nowUS)) {
+        iwmAwdlUmi.notBeforeUS = nowUS + kIwmAwdlUmiRetryGapUS;
+        return;
+    }
+    iwmAwdlUmi.notBeforeUS = 0;
+    itlAWDLUmiTxResult(owner, iwmAwdlUmi.peer, acked);
+#endif
+}
+
+// Following Wi-Fi's channel during a real-time session (ItlIwmAC8260::followStationChannel).
+static ItlIwmAC8260::AwdlFollow iwmAwdlFollow;
+static uint32_t iwmAwdlFollowMoves, iwmAwdlFollowSilent, iwmAwdlFollowErrors, iwmAwdlFollowHolds;
+static uint32_t iwmAwdlTxFwDrops, iwmAwdlTxLastFailStatus;
+
+// A peer's Block Ack requests, waiting for the next listen window to be answered.
+static ItlAWDL::PendingAddbaRequests iwmAwdlAddba;
+static uint16_t iwmAwdlAddbaSequence;
+static uint32_t iwmAwdlAddbaAsked, iwmAwdlAddbaAnswered;
+
+// How many of the 16 entries of macOS's current plan name `channel`. A plan being written keeps the last count.
+static unsigned iwmAwdlPlanSlotsOn(uint8_t channel)
+{
+#if defined(ITL_AWDL_NATIVE)
+    static uint8_t plan[16];
+    uint8_t copy[16];
+    const uint32_t before = itlAWDLPlanVersion;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    memcpy(copy, itlAWDLPlanChannels, sizeof(copy));
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if (before && !(before & 1U) && before == itlAWDLPlanVersion)
+        memcpy(plan, copy, sizeof(plan));
+    unsigned n = 0;
+    for (unsigned i = 0; channel && i < 16; ++i)
+        n += plan[i] == channel;
+    return n;
+#else
+    (void)channel;
+    return 0;
+#endif
+}
+
+// During such a session the peer still leaves for other channels in some entries: its data waits until it is back.
+static bool iwmAwdlHoldData(const struct iwm_softc *sc, uint64_t nowUS)
+{
+    const struct iwm_awdl_state &a = sc->sc_awdl;
+    return iwmAwdlFollow.arrivedUS != 0 && iwmAwdlPeerSched.ourChannel == a.channel &&
+        iwmAwdlPeerSched.presentEntries() > 0 && iwmAwdlPeerSched.shouldPause(nowUS);
 }
 
 static uint8_t iwmAwdlTxQueueId(const struct iwm_softc *sc)
@@ -198,6 +284,24 @@ iwm_awdl_publish_diag(struct iwm_softc *sc)
              a.rx_action, a.rx_data, a.rx_other,
              a.tx_sent, a.tx_ok, a.tx_fail, queued);
     IORegistryEntry::getRegistryRoot()->setProperty("ItlIwmAWDLState", buf);
+#ifdef AIRPORT_VTD
+    iwm_cmd_publish_diag(sc);
+#endif
+    const uint8_t *seq = iwmAwdlPeerSched.channels;
+    const uint64_t heardUS = iwmAwdlPeerSched.heardUS, nowUS = iwmAwdlNowUS();
+    snprintf(buf, sizeof(buf), "%u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u valid=%u age=%ums",
+             seq[0], seq[1], seq[2], seq[3], seq[4], seq[5], seq[6], seq[7],
+             seq[8], seq[9], seq[10], seq[11], seq[12], seq[13], seq[14], seq[15],
+             iwmAwdlPeerSched.valid ? 1U : 0U,
+             heardUS && nowUS >= heardUS ? static_cast<unsigned>((nowUS - heardUS) / 1000ULL) : 0U);
+    IORegistryEntry::getRegistryRoot()->setProperty("ItlIwmAWDLPeerSequence", buf);
+    const uint8_t station = iwmAwdlStaChannel(sc);
+    snprintf(buf, sizeof(buf), "radio %u station %u plan-slots %u moves %u silent %u errors %u holds %u; "
+             "tx fw-drops %u last-fail 0x%x; addba asked %u declined %u",
+             static_cast<unsigned>(a.channel), static_cast<unsigned>(station), iwmAwdlPlanSlotsOn(station),
+             iwmAwdlFollowMoves, iwmAwdlFollowSilent, iwmAwdlFollowErrors, iwmAwdlFollowHolds,
+             iwmAwdlTxFwDrops, iwmAwdlTxLastFailStatus, iwmAwdlAddbaAsked, iwmAwdlAddbaAnswered);
+    IORegistryEntry::getRegistryRoot()->setProperty("ItlIwmAWDLFollow", buf);
 }
 
 int ItlIwm::
@@ -329,8 +433,7 @@ iwm_awdl_setup_context(struct iwm_softc *sc, uint8_t channel)
     if (!a.enabled || sc->sc_fw_err || (sc->sc_flags & (IWM_FLAG_SHUTDOWN | IWM_FLAG_HW_ERR | IWM_FLAG_RFKILL)))
         return ENXIO;
 
-    channel = ItlIwmAC8260::selectAwdlChannel(channel, sc->sc_nvm.sku_cap_band_52GHz_enable != 0);
-    a.channel = channel;
+    a.channel = channel;   // the home channel (selectAwdlChannel), or Wi-Fi's (followStationChannel)
 
     struct iwm_phy_ctxt *phy = &sc->sc_phyctxt[a.phy_id];
     phy->id = a.phy_id;
@@ -599,6 +702,8 @@ iwm_awdl_teardown_context(struct iwm_softc *sc)
 #endif
     }
 
+    iwmAwdlUmiDone(getController(), false, false);
+    iwmAwdlLlwUntilUS = 0;
     a.te_active = false;
     a.te_pending = false;
     a.reply_kick_pending = false;
@@ -867,12 +972,18 @@ iwm_awdl_tx_frame(struct iwm_softc *sc, mbuf_t m, uint8_t channel, bool useDataR
 }
 
 void ItlIwm::
-iwm_awdl_tx_complete(struct iwm_softc *sc, bool acked, int ringIdx, bool statusKnown)
+iwm_awdl_tx_complete(struct iwm_softc *sc, bool acked, int ringIdx, bool statusKnown, uint32_t status)
 {
-    if (acked)
+    if (acked) {
         ++sc->sc_awdl.tx_ok;
-    else
+    } else {
         ++sc->sc_awdl.tx_fail;
+        iwmAwdlTxLastFailStatus = status;
+        if (status == IWM_TX_STATUS_FAIL_FW_DROP)
+            ++iwmAwdlTxFwDrops;
+    }
+    if (iwmAwdlUmi.active && iwmAwdlUmi.slot == ringIdx)
+        iwmAwdlUmiDone(getController(), acked && statusKnown, true);
     if (ringIdx >= 0 && ringIdx < IWM_TX_RING_COUNT && sc->sc_awdl.tx_is_udata[ringIdx]) {
         sc->sc_awdl.tx_is_udata[ringIdx] = 0;
         if (statusKnown)
@@ -937,6 +1048,19 @@ iwm_awdl_update_election(struct iwm_softc *sc, uint64_t nowUS)
     advert.masterCounter = r.masterCounter;
     const ItlAWDL::Clock clk = r.clockValid ? r.clock : ItlAWDL::ownClock();
     itlAWDLSetExternalClock(&advert, &clk, nowUS);
+
+    ItlAWDL::ExternalAw aw {};
+    aw.clock = clk;
+    aw.following = r.following;
+    memcpy(aw.sync, r.following ? r.sync : a.awdl_addr, 6);
+    memcpy(aw.master, r.following ? r.master : a.awdl_addr, 6);
+    aw.radioChannel = a.channel;
+    aw.stationChannel = iwmAwdlStaChannel(sc);
+    // The sequence still describes a peer that was last heard up to 10 s ago; only its timing goes stale sooner.
+    aw.peerKnown = iwmAwdlPeerSched.valid && nowUS >= iwmAwdlPeerSched.heardUS &&
+        nowUS - iwmAwdlPeerSched.heardUS < 10000000ULL;
+    memcpy(aw.peerChannels, iwmAwdlPeerSched.channels, sizeof(aw.peerChannels));
+    itlAWDLSetExternalAw(&aw);
     a.elect_following = r.following;
     a.elect_clock_valid = r.clockValid;
 #else
@@ -958,7 +1082,7 @@ iwm_awdl_drain_tx(struct iwm_softc *sc, uint64_t nowUS, bool sendSync)
     iwm_awdl_update_election(sc, nowUS);
 
     const uint64_t tplUS = itlAWDLTemplateChangeUS;
-    const bool umiPending = itlAWDLUmiPending != 0;
+    const bool umiPending = itlAWDLUmiPending != 0 && !iwmAwdlUmi.active && nowUS >= iwmAwdlUmi.notBeforeUS;
     const bool miDue = tplUS != 0 && tplUS > a.last_tpl_us;
     const uint64_t minSyncGapUS = (umiPending || miDue) ? 2000ULL : 14000ULL;
     if ((sendSync || umiPending || miDue) &&
@@ -983,12 +1107,40 @@ iwm_awdl_drain_tx(struct iwm_softc *sc, uint64_t nowUS, bool sendSync)
             // Stamp live TX channel & hand-off PHY clock right before sending (mirrors ItlIwx).
             (void)ItlAWDL::setSyncFrameChannel(syncBytes, syncLen, a.channel);
             (void)ItlAWDL::setSyncFramePhyTime(syncBytes, syncLen, static_cast<uint32_t>(iwmAwdlNowUS()));
-            if (iwm_awdl_tx_frame(sc, syncPkt, a.channel, false) == 0) {
+            // The UMI is the only sync frame addressed to one peer.
+            const bool isUmi = syncLen >= 24 && !(syncBytes[4] & 1);
+            const uint8_t syncQid = iwmAwdlTxQueueId(sc);
+            if (isUmi) {
+                memcpy(iwmAwdlUmi.peer, syncBytes + 4, sizeof(iwmAwdlUmi.peer));
+                iwmAwdlUmi.slot = syncQid < nitems(sc->txq) ? sc->txq[syncQid].cur : -1;
+                iwmAwdlUmi.active = true;
+            }
+            const int syncErr = iwm_awdl_tx_frame(sc, syncPkt, a.channel, false);
+            if (syncErr && isUmi)
+                iwmAwdlUmiDone(getController(), false, true);
+            if (syncErr == 0) {
                 a.last_sync_tx_us = nowUS;
                 if (miDue && !umiPending)
                     a.last_tpl_us = tplUS;
             }
         }
+    }
+
+    // Decline Block Ack: the firmware has no receive session for AWDL peers here, so they send single frames instead.
+    ItlAWDL::AddbaRequest addba;
+    while (iwmAwdlAddba.take(0, addba)) {
+        mbuf_t answer = getController()->allocatePacket(ItlAWDL::kAddbaResponseLength);
+        if (!answer)
+            break;
+        const size_t n = ItlAWDL::buildAddbaResponse(mtod(answer, uint8_t *), ItlAWDL::kAddbaResponseLength, addba,
+                                                     a.awdl_addr, ++iwmAwdlAddbaSequence, ItlAWDL::kAddbaDeclined);
+        mbuf_setlen(answer, n);
+        mbuf_pkthdr_setlen(answer, n);
+        if (iwm_awdl_tx_frame(sc, answer, a.channel, false) != 0) {
+            iwmAwdlAddba.note(addba);
+            break;
+        }
+        ++iwmAwdlAddbaAnswered;
     }
 
     const uint8_t qid = iwmAwdlTxQueueId(sc);
@@ -1028,7 +1180,10 @@ iwm_awdl_drain_tx(struct iwm_softc *sc, uint64_t nowUS, bool sendSync)
         ItlAWDL::MulticastRepeats::sent(*due, nowUS);
     }
 
-    for (int burst = 0; burst < 24 && qid < nitems(sc->txq) && sc->txq[qid].queued < 47; ++burst) {
+    const bool holdData = iwmAwdlHoldData(sc, nowUS);
+    if (holdData)
+        ++iwmAwdlFollowHolds;
+    for (int burst = 0; !holdData && burst < 24 && qid < nitems(sc->txq) && sc->txq[qid].queued < 47; ++burst) {
         mbuf_t dataPkt = NULL;
         if (itlAWDLBuildTransmit(getController(), &dataPkt) != kIOReturnSuccess || !dataPkt)
             break;
@@ -1147,7 +1302,7 @@ iwm_awdl_time_event_notif(struct iwm_softc *sc, uint32_t uid, uint32_t action, u
         if (a.consec_errors == 0 && (!a.recover_until_us || endUS >= a.recover_until_us) &&
             (!a.sta_pause_until_us || endUS >= a.sta_pause_until_us) &&
             sc->sc_ic.ic_mgt_timer == 0 &&
-            ItlIwmAC8260::isBulkTransferActive(a.last_bulk_us, endUS) &&
+            (ItlIwmAC8260::isBulkTransferActive(a.last_bulk_us, endUS) || iwmAwdlLlwActive(endUS)) &&
             sc->sc_awdl_to && !(sc->sc_flags & IWM_FLAG_SHUTDOWN)) {
             timeout_add_msec(&sc->sc_awdl_to, 28);
         }
@@ -1263,10 +1418,31 @@ iwm_awdl_rx_observe(struct iwm_softc *sc, mbuf_t m, int chanidx, int rssiDbm)
         return true;
     }
 
-    if (ItlIwmAC8260::sameMac(bytes + 16, ItlIwmAC8260::kAwdlBssid))
-        ++sc->sc_awdl.rx_other;
+    // Management and data frames only: control frames have no third address.
+    if ((bytes[0] & 0x0c) == 0x04 || !ItlIwmAC8260::sameMac(bytes + 16, ItlIwmAC8260::kAwdlBssid))
+        return false;
 
-    return false;
+    // Never the router's: net80211 takes any management frame for one of its own, so a peer's Block Ack request
+    // reopened the router's receive session with the peer's sequence number and was answered to the router.
+    ++sc->sc_awdl.rx_other;
+    if (sc->sc_awdl.rx_other <= 64)
+        IOLog("itlwm: AWDL other #%u fc %02x%02x len %lu body %02x %02x ours %d ch %d\n", sc->sc_awdl.rx_other,
+              bytes[0], bytes[1], static_cast<unsigned long>(len), len > 24 ? bytes[24] : 0, len > 25 ? bytes[25] : 0,
+              sc->sc_awdl.addr_known && ItlIwmAC8260::sameMac(bytes + 4, sc->sc_awdl.awdl_addr) ? 1 : 0, chanidx);
+    ItlAWDL::AddbaRequest request;
+    if (sc->sc_awdl.addr_known && ItlAWDL::parseAddbaRequest(bytes, len, sc->sc_awdl.awdl_addr, &request)) {
+        ++iwmAwdlAddbaAsked;
+        iwmAwdlAddba.keepPeer(request.peer);
+        if (iwmAwdlAddba.note(request)) {
+            const uint64_t nowUS = iwmAwdlNowUS();
+            if (sc->sc_awdl.te_active)
+                iwm_awdl_drain_tx(sc, nowUS, false);
+            else
+                iwm_awdl_kick_reply_te(sc, nowUS, true);
+        }
+    }
+    mbuf_freem(m);
+    return true;
 }
 
 void ItlIwm::
@@ -1317,7 +1493,7 @@ iwm_awdl_tick(struct iwm_softc *sc)
                           (nowUS - a.last_tx_req_us) < 3000000ULL;
     const bool handshakeActive = peerRecent && txRecent;
     const bool dataActive = ItlAWDL::dataRecentlyActive(a.last_data_us != 0, nowUS, a.last_data_us);
-    const bool bulkActive = ItlIwmAC8260::isBulkTransferActive(a.last_bulk_us, nowUS) ||
+    const bool bulkActive = ItlIwmAC8260::isBulkTransferActive(a.last_bulk_us, nowUS) || iwmAwdlLlwActive(nowUS) ||
                             (handshakeActive && queuedTxCount >= 4U);
     const int staRssiDbm = (staAssociated && ic->ic_bss && ic->ic_bss->ni_rssi > 0) ?
         (IWM_MIN_DBM + static_cast<int>(ic->ic_bss->ni_rssi)) : 0;
@@ -1404,6 +1580,39 @@ iwm_awdl_tick(struct iwm_softc *sc)
             return;
     }
 
+    bool moved = false;
+    if (!busy && wantAwdl && !unstuck && !a.te_pending && a.mac_active && a.binding_active) {
+        const uint8_t home = ItlIwmAC8260::selectAwdlChannel(a.req_channel, sc->sc_nvm.sku_cap_band_52GHz_enable != 0);
+        const uint8_t station = iwmAwdlStaChannel(sc);
+        const uint8_t from = a.channel;
+        const uint8_t to = ItlIwmAC8260::followStationChannel(iwmAwdlFollow, home, from, station,
+                                                              iwmAwdlPlanSlotsOn(station), nowUS, a.last_peer_us);
+        if (to != from) {
+            iwm_awdl_stop_listen_te(sc);
+            const int err = iwm_awdl_setup_context(sc, to);
+            if (generation != sc->sc_generation || (sc->sc_flags & IWM_FLAG_SHUTDOWN))
+                return;
+            if (err) {
+                ++iwmAwdlFollowErrors;
+                a.channel = from;
+                iwmAwdlFollow.arrivedUS = 0;
+                iwmAwdlFollow.homeUntilUS = nowUS + 5000000ULL;
+            } else {
+                moved = true;
+                ++iwmAwdlFollowMoves;
+                if (to == home) {
+                    iwmAwdlFollow.arrivedUS = 0;
+                    if (iwmAwdlFollow.homeUntilUS)
+                        ++iwmAwdlFollowSilent;
+                }
+                // Tell the peer at once: the next frame is a master indication naming the new channel.
+                a.last_tpl_us = 0;
+                a.last_sync_tx_us = 0;
+            }
+            iwm_awdl_publish_diag(sc);
+        }
+    }
+
     if (!busy && wantAwdl && !a.te_active && !unstuck) {
         bool stepFailed = false;
         if (!a.mac_active || !a.binding_active || !a.sta_active || !a.txq_active) {
@@ -1441,7 +1650,7 @@ iwm_awdl_tick(struct iwm_softc *sc)
                 return;
         }
         if (!stepFailed && a.mac_active && a.binding_active &&
-            (aligned.startNow || bulkActive || replyKick || hasQueuedTx || mcastDue || urgentSync)) {
+            (aligned.startNow || moved || bulkActive || replyKick || hasQueuedTx || mcastDue || urgentSync)) {
             if (iwm_awdl_start_listen_te(sc, win.listenDurationTU) != 0)
                 stepFailed = true;
         }
@@ -1479,6 +1688,8 @@ iwm_awdl_tick(struct iwm_softc *sc)
     if ((a.tick_count & 0x0fU) == 0)
         iwm_awdl_publish_diag(sc);
 
+    if (hasQueuedTx && nextTickMs > 10U && iwmAwdlHoldData(sc, nowUS))
+        nextTickMs = 10U;   // the held data goes as soon as the peer is back
     if (sc->sc_awdl_to && !(sc->sc_flags & IWM_FLAG_SHUTDOWN))
         timeout_add_msec(&sc->sc_awdl_to, static_cast<int>(nextTickMs));
 }
@@ -1506,6 +1717,7 @@ iwm_awdl_on_hw_up(struct iwm_softc *sc)
     sc->sc_awdl.channel = ItlIwmAC8260::selectAwdlChannel(
         sc->sc_awdl.req_channel,
         sc->sc_nvm.sku_cap_band_52GHz_enable != 0);
+    iwmAwdlFollow = ItlIwmAC8260::AwdlFollow {};
     sc->sc_awdl.phy80_reason = 0;
     sc->sc_awdl.phy_width_80 = iwmAwdlCanUse80MHz(sc, sc->sc_awdl.channel, &sc->sc_awdl.phy80_reason);
     iwmAwdlElection.reset();
@@ -1515,10 +1727,12 @@ iwm_awdl_on_hw_up(struct iwm_softc *sc)
     iwmAwdlDataRate.top = sc->sc_awdl.ht_disabled ? ItlAWDL::kLegacyRateTop : 9U;
     iwmAwdlDataRate.failedStep = iwmAwdlDataRate.top + 1U;
     iwmAwdlMcastRepeats.reset();
+    iwmAwdlUmiDone(getController(), false, false);
 #if defined(ITL_AWDL_NATIVE)
     itlAWDLSetFixedChannel(sc->sc_awdl.channel);
     itlAWDLSetChannelClass(sc->sc_awdl.phy_width_80 ? 128U : 0U);
     itlAWDLSetExternalClock(nullptr, nullptr, 0);
+    itlAWDLSetExternalAw(nullptr);
     itlAWDLResetExternalData();
     (void)itlAWDLNoteCardStreams(&sc->sc_ic);
 #endif
@@ -1578,6 +1792,7 @@ iwm_awdl_on_stop(struct iwm_softc *sc)
     iwmAwdlMcastRepeats.reset();
 #if defined(ITL_AWDL_NATIVE)
     itlAWDLSetExternalClock(nullptr, nullptr, 0);
+    itlAWDLSetExternalAw(nullptr);
     itlAWDLResetExternalData();
 #endif
     iwm_awdl_teardown_context(sc);

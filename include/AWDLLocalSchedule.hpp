@@ -21,7 +21,7 @@ inline BuildResult buildLocalFixedSchedule(const SyncPrefix &settings,
 {
     if (slots && !encodableSchedule(slots)) return BuildResult::Invalid;
     if (!output || !written || nowUS < epochUS || (initialAW & 3) ||
-        !fixedScheduleChannel(settings.nextChannel) ||
+        !ownScheduleChannel(settings.nextChannel) ||
         settings.masterChannel != settings.nextChannel ||
         !settings.awPeriod || settings.awPeriod > 16383 ||
         settings.commonLength > settings.awPeriod)

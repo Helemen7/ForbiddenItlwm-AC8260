@@ -80,6 +80,23 @@ int main()
         assert(!isAwdlCoexEnabled(true, false, true, true));
         assert(!isAwdlCoexEnabled(true, false, false, false));
 
+        {
+            // Sidecar: home 44, Wi-Fi on 100, the real-time plan names 100 in 12 entries, discovery in 4.
+            AwdlFollow f {};
+            uint64_t t = 10000000ULL;
+            assert(followStationChannel(f, 44, 44, 100, 4, t, t) == 44);
+            assert(followStationChannel(f, 44, 44, 0, 12, t, t) == 44);      // not associated: never a radar channel
+            assert(followStationChannel(f, 44, 44, 7, 12, t, t) == 44);      // 2.4 GHz Wi-Fi
+            assert(followStationChannel(f, 44, 44, 44, 12, t, t) == 44);
+            assert(followStationChannel(f, 44, 44, 100, 12, t, t) == 100);
+            assert(followStationChannel(f, 44, 100, 100, 12, t + 1900000ULL, t) == 100);
+            assert(followStationChannel(f, 44, 100, 100, 12, t + 3000000ULL, t + 2500000ULL) == 100);  // still heard
+            assert(followStationChannel(f, 44, 100, 100, 12, t + 4500000ULL, t + 2500000ULL) == 44);   // silent
+            assert(followStationChannel(f, 44, 44, 100, 12, t + 4900000ULL, t + 2500000ULL) == 44);
+            assert(followStationChannel(f, 44, 44, 100, 12, t + 5000000ULL, t + 2500000ULL) == 100);   // tries again
+            assert(followStationChannel(f, 44, 100, 0, 12, t + 5100000ULL, t + 5100000ULL) == 44);     // Wi-Fi left
+            assert(f.arrivedUS == 0 && f.homeUntilUS == 0);
+        }
         assert(selectAwdlChannel(0, true) == 149);
         assert(selectAwdlChannel(44, true) == 44);
         assert(selectAwdlChannel(6, true) == 6);
@@ -342,6 +359,33 @@ int main()
         assert(iwmTeNotifEndsActive(kEnd, 0U, kStart, kEnd));    // aborted end clears
         assert(iwmTeNotifEndsActive(kStart | kEnd, 1U, kStart, kEnd));
         assert(!iwmTeNotifEndsActive(0U, 0U, kStart, kEnd));
+    }
+
+    // Command ring: an answer frees older slots only, across the wrap.
+    {
+        assert(commandSentBefore(9, 10, 12, 256));
+        assert(commandSentBefore(200, 10, 12, 256)); // sent before the wrap
+        assert(commandSentBefore(12, 10, 12, 256));  // oldest possible slot
+        assert(!commandSentBefore(10, 10, 12, 256)); // the answered slot itself
+        assert(!commandSentBefore(11, 10, 12, 256)); // sent after it
+        assert(!commandSentBefore(5, 250, 6, 256));  // sent after it, past the wrap
+        assert(commandSentBefore(6, 250, 6, 256));
+
+        // Replay: one answer in 40 is lost. The ring must never refuse a command.
+        bool pending[256] = {};
+        int cur = 0;
+        for (int n = 0; n < 5000; n++) {
+            assert(!pending[cur]);
+            const int idx = cur;
+            pending[idx] = true;
+            cur = (cur + 1) % 256;
+            if (n % 40 == 7)
+                continue;
+            pending[idx] = false;
+            for (int slot = 0; slot < 256; slot++)
+                if (pending[slot] && commandSentBefore(slot, idx, cur, 256))
+                    pending[slot] = false;
+        }
     }
 
     puts("ItlIwmHelpers (AC 8260): MAC in-place, leave-BSS, AWDL coex, TE watchdog/kick, error recovery & classifiers: passed");

@@ -62,7 +62,7 @@ inline bool extendWithPeerTLVs(uint8_t *tlvs, size_t *length, size_t capacity, c
     if (slots && !encodableSchedule(slots)) return false;
     // A channel outside the fixed-schedule list can't be described, so nothing is added. An explicit
     // class must be the channel's 20 MHz class, or 128 (80 MHz) for a 5 GHz channel.
-    if (!fixedScheduleChannel(channel)) return false;
+    if (!ownScheduleChannel(channel)) return false;
     if (channelClass && channelClass != globalOperatingClass20(channel) && !(channelClass == 128 && channel > 14))
         return false;
     const size_t old = *length;
@@ -201,6 +201,33 @@ inline BuildResult buildDataFrameFromEthernet(const uint8_t *eth, size_t length,
     write16(output + 22, uint16_t((sequence & 4095) << 4));
     size_t payload = 0;
     const auto result = buildIPv6DataPayload(eth + 14, length - 14, sequence, output + 24, available - 24, &payload);
+    if (result != BuildResult::Ready) return result;
+    *written = 24 + payload;
+    return BuildResult::Ready;
+}
+// Converts one Ethernet frame from llw0 into an FCS-free 802.11 Data frame with
+// plain RFC 1042 LLC/SNAP IPv6 framing (no Apple AWDL header) on the AWDL BSSID.
+inline BuildResult buildPlainDataFrameFromEthernet(const uint8_t *eth, size_t length, const uint8_t *own,
+                                                   uint16_t sequence, uint8_t *output, size_t available,
+                                                   size_t *written) {
+    if (!eth || !own || !output || !written || length < 14 + 40 || eth[12] != 0x86 || eth[13] != 0xdd)
+        return BuildResult::Invalid;
+    bool destination = false, sameSource = true;
+    for (unsigned i = 0; i < 6; ++i) { destination |= eth[i] != 0; sameSource &= eth[6 + i] == own[i]; }
+    if (!destination || !sameSource || (*own & 1) || !validIPv6Payload(eth + 14, length - 14))
+        return BuildResult::Invalid;
+    if (available < 24 + 8 + (length - 14)) return BuildResult::NoSpace;
+    for (unsigned i = 0; i < 24; ++i) output[i] = 0;
+    output[0] = 0x08;
+    const uint8_t bssid[6] = {0, 0x25, 0, 0xff, 0x94, 0x73};
+    for (unsigned i = 0; i < 6; ++i) {
+        output[4 + i] = eth[i];
+        output[10 + i] = own[i];
+        output[16 + i] = bssid[i];
+    }
+    write16(output + 22, uint16_t((sequence & 4095) << 4));
+    size_t payload = 0;
+    const auto result = buildPlainIPv6DataPayload(eth + 14, length - 14, output + 24, available - 24, &payload);
     if (result != BuildResult::Ready) return result;
     *written = 24 + payload;
     return BuildResult::Ready;

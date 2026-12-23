@@ -486,9 +486,9 @@ int main() {
         assert(extendWithPeerTLVs(low,&lowLen,sizeof(low),own,36) && lowLen==oldLen+80);
         for(unsigned i=0;i<16;++i) assert(low[24+9+2*i]==36 && low[24+10+2*i]==115);
         uint8_t radar[400];memcpy(radar,tlvsBefore,400);size_t radarLen=oldLen;
-        assert(!extendWithPeerTLVs(radar,&radarLen,sizeof(radar),own,52) && radarLen==oldLen && !memcmp(radar,tlvsBefore,400));
+        assert(!extendWithPeerTLVs(radar,&radarLen,sizeof(radar),own,102) && radarLen==oldLen && !memcmp(radar,tlvsBefore,400));
         // An explicit class doesn't get round the channel list, and must fit the channel.
-        assert(!extendWithPeerTLVs(radar,&radarLen,sizeof(radar),own,52,128) && radarLen==oldLen && !memcmp(radar,tlvsBefore,400));
+        assert(!extendWithPeerTLVs(radar,&radarLen,sizeof(radar),own,102,128) && radarLen==oldLen && !memcmp(radar,tlvsBefore,400));
         assert(!extendWithPeerTLVs(radar,&radarLen,sizeof(radar),own,6,128) && radarLen==oldLen);
         assert(!extendWithPeerTLVs(radar,&radarLen,sizeof(radar),own,36,124) && radarLen==oldLen);
         uint8_t wide[400];memcpy(wide,tlvsBefore,400);size_t wideLen=oldLen;

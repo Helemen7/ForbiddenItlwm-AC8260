@@ -4,6 +4,9 @@
 
 <p align="center"><em>AirDrop hai chiều (AWDL) & Wi-Fi 2.4/5 GHz cho Intel Dual Band Wireless-AC 8260 (<code>hal_iwm</code>) + Intel Bluetooth 4.2 trên macOS 26 Tahoe.</em></p>
 
+> [!NOTE]
+> **This fork adds wireless Sidecar on Intel 8265 (`hal_iwm`) under macOS Sequoia, without root patches.** What works, what doesn't and what was never exercised: [docs/SIDECAR-INTEL-8265.md](docs/SIDECAR-INTEL-8265.md). The rest of this README is upstream's ([xSiwy/ForbiddenItlwm-AC8260](https://github.com/xSiwy/ForbiddenItlwm-AC8260)); the kexts in `releases/` don't contain these changes.
+
 **ForbiddenItlwm-AC8260** là bản fork chuyên biệt từ [retropineaple/ForbiddenItlwm](https://github.com/retropineaple/ForbiddenItlwm) nhằm mang **AWDL / AirDrop hai chiều** lên dòng card Intel 8000-series đời cũ (`hal_iwm` / `ItlIwm`, firmware `iwm-8000C-36.ucode`) và bộ điều khiển **Intel Bluetooth 4.2** (`8087:0A2B`) — vốn không được nhánh gốc (chỉ hỗ trợ AX200/AX210 `hal_iwx` + BT 5.0+) hỗ trợ.
 
 > **Bản ổn định mới nhất (Stable):** [`v1.6.7` (`7e7c9a8`)](releases/stable/v1.6.7-fix-cmdqid-wedge-7e7c9a8.zip) — AirDrop 2 chiều đạt **144 Mbps PHY** (HT20 2x2 SGI), giảm lỗi RX giả `53,368 → 12` (`CCMP replay = 0`, `too short = 0`), sửa dứt điểm kẹt command ring (`cmdqid`) sau ~10 phút rỗi và đánh thức nhanh khi mở lại AirDrop (trễ ~1–2 s lúc rỗi để giữ `qt=0` ưu tiên 100% Wi-Fi).

@@ -517,8 +517,19 @@ iwm_send_cmd(struct iwm_softc *sc, struct iwm_host_cmd *hcmd)
     hcmd->resp_pkt = nullptr;
     if (dmaDetaching || !ring->desc || (sc->sc_flags & (IWM_FLAG_SHUTDOWN | IWM_FLAG_HW_ERR)))
         return ENXIO;
-    if (ring->queued >= IWM_TX_RING_COUNT - 1 || ring->data[idx].commandPending || ring->data[idx].commandWaiting)
+    if (ring->queued >= IWM_TX_RING_COUNT - 1 || ring->data[idx].commandPending || ring->data[idx].commandWaiting) {
+        // iwm_cmd_done frees slots with a lost answer, so a full ring means that the firmware stopped
+        // answering. Only a restart clears that. Ask once per firmware generation.
+        ++sc->sc_cmd_refused;
+        if ((IC2IFP(&sc->sc_ic)->if_flags & IFF_RUNNING) &&
+            (sc->sc_cmd_restarts == 0 || sc->sc_cmd_restart_generation != generation)) {
+            sc->sc_cmd_restart_generation = generation;
+            ++sc->sc_cmd_restarts;
+            iwm_cmd_publish_diag(sc);
+            task_add(systq, &sc->init_task);
+        }
         return ENOSPC;
+    }
     if (async && (hcmd->flags & IWM_CMD_WANT_RESP))
         return EINVAL;
 #endif
@@ -671,6 +682,7 @@ iwm_send_cmd(struct iwm_softc *sc, struct iwm_host_cmd *hcmd)
 #ifdef AIRPORT_VTD
     txdata->commandPending = true;
     txdata->commandWaiting = !async;
+    txdata->commandCode = code;
     submitted = true;
 #endif
     ring->queued++;
@@ -800,6 +812,36 @@ iwm_free_resp(struct iwm_softc *sc, struct iwm_host_cmd *hcmd)
     hcmd->resp_pkt = NULL;
 }
 
+#ifdef AIRPORT_VTD
+void ItlIwm::
+iwm_cmd_publish_diag(struct iwm_softc *sc)
+{
+    char buf[128];
+    snprintf(buf, sizeof(buf), "lost=%u last=0x%x@%d refused=%u restarts=%u rxerr=%u queued=%d",
+             sc->sc_cmd_lost, sc->sc_cmd_lost_code, sc->sc_cmd_lost_idx, sc->sc_cmd_refused,
+             sc->sc_cmd_restarts, sc->sc_rx_buf_errors, sc->txq[sc->cmdqid].queued);
+    IORegistryEntry::getRegistryRoot()->setProperty("ItlIwmCommandRing", buf);
+}
+
+// Release a slot whose answer was lost. Nobody waits on it.
+void ItlIwm::
+iwm_cmd_slot_free(struct iwm_softc *sc, struct iwm_tx_ring *ring, int idx)
+{
+    struct iwm_tx_data *data = &ring->data[idx];
+
+    data->commandPending = false;
+    if (data->m != NULL) {
+        mbuf_freem(data->m);
+        data->m = NULL;
+    }
+    if (ring->queued > 0)
+        --ring->queued;
+    ++sc->sc_cmd_lost;
+    sc->sc_cmd_lost_code = data->commandCode;
+    sc->sc_cmd_lost_idx = idx;
+}
+#endif
+
 void ItlIwm::
 iwm_cmd_done(struct iwm_softc *sc, int qid, int idx, int code)
 {
@@ -815,6 +857,18 @@ iwm_cmd_done(struct iwm_softc *sc, int qid, int idx, int code)
     if (!data->commandPending)
         return;
     data->commandPending = false;
+    // One lost answer must not keep its slot forever: the ring would refuse every command once it
+    // wraps there. A synchronous sender still waiting times out by itself; a later answer frees it.
+    if (ring->queued > 1) {
+        const uint32_t lost = sc->sc_cmd_lost;
+        for (int slot = 0; slot < IWM_TX_RING_COUNT; slot++) {
+            if (ring->data[slot].commandPending && !ring->data[slot].commandWaiting &&
+                ItlIwmAC8260::commandSentBefore(slot, idx, ring->cur, IWM_TX_RING_COUNT))
+                iwm_cmd_slot_free(sc, ring, slot);
+        }
+        if (lost != sc->sc_cmd_lost)
+            iwm_cmd_publish_diag(sc);
+    }
 #endif
 
     

@@ -1,12 +1,18 @@
 // Experimental native AWDL interface. No AWDL radio data path is implemented.
 #pragma once
 #include <Airport/IO80211AWDLProtocol.h>
+#include <ItlVentura.hpp>
 #include <Airport/IOSkywalkQueueFactories.h>
 #include "AWDLRequestedValue.hpp"
 #include "AWDLInactiveProtocol.hpp"
 #include <AWDLTxPass.hpp>
 #include <AWDLPeerCache.hpp>
+#if defined(ITL_VENTURA)
+#include <AWDLPeerRssiLog.hpp>
+#endif
 #include <IOKit/IOLocks.h>
+
+class ItlLLWInterface;
 
 class ItlAWDLInterface : public IO80211AWDLProtocol {
     OSDeclareDefaultStructors(ItlAWDLInterface)
@@ -26,6 +32,9 @@ public:
     // -itlpeercache (AWDLPeerCache.hpp): post the chip's indications for the cache requests IO80211 sent, then ask
     // IO80211 to cache the peers AWDL data flows with. From the driver's timers, on the work loop.
     void runPeerCache();
+    // Only the indications part of runPeerCache. `fast`: from the one-shot timer setPEER_CACHE_CONTROL kicks, which
+    // counts and publishes what it posted. Returns true when one was posted.
+    bool postPeerCacheIndications(bool fast = false);
     // Under the shared gate. Completes accepted packets and reports whether work remains.
     bool serviceTransmit();
     // Under the shared gate. Prepared TLVs for a master indication frame, if any.
@@ -35,6 +44,16 @@ public:
     bool takeUnicastMI(uint8_t *output, size_t capacity, size_t *written, uint8_t peer[6], uint64_t nowUS,
                        const uint8_t *execSlots = nullptr);
     void noteUnicastMISent();
+    // Puts the last sent unicast MI back in line for `peer`, so the next sync frame carries it with fresh timing.
+    // False when it is too old for another try or a newer request took its place.
+    bool rearmUnicastMI(const uint8_t peer[6], uint64_t nowUS);
+    // The chip's TX status for each unicast MI (APPLE80211 data-path event 0x45, IO80211AWDLPeerManager::
+    // processUnicastAfStatus): peer address at +0, TX status at +6 (0 = acked). IO80211 waits up to 3 s for it before an RTG
+    // (Continuity Camera, Sidecar) registration and fails the registration without it. Queued from the TX path
+    // and from the UMI's own failures; posted by runUnicastMIStatus on the watchdog work loop.
+    void noteUnicastMIStatus(const uint8_t peer[6], bool acked);
+    void runUnicastMIStatus();
+    bool unicastMIStatusOn() const;
     // Under the shared gate. Converts the oldest queued frame into a caller-owned buffer.
     // holdList: further peer slots (-itlawdlmultipeer) whose frames can't be taken now; theirs park, every size.
     bool popTransmit(uint8_t *, size_t, size_t *, const uint8_t *holdPayloadFor, bool holdEverySize = false,
@@ -46,6 +65,8 @@ public:
     // Frames macOS has queued that the driver hasn't taken yet.
     unsigned queuedTransmit() const { return transmitQueued + parkedQueued; }
     unsigned heldShortTransmit() const { return transmitHeldShort; }
+    bool enqueueLowLatencyTransmit(const uint8_t *bytes, size_t length);
+    bool hasCompanionLLW() const { return companionLLW != nullptr; }
     IOReturn initializeNetwork(IO80211Controller*, IOWorkLoop*, const ether_addr&);
     IOReturn receiveManagementFrame(IO80211Controller*, const uint8_t*, size_t, uint32_t, int32_t);
     void stop(IOService*) override;
@@ -60,44 +81,44 @@ public:
 #endif
     // Pure in IO80211VirtualInterface on Tahoe, and in IO80211SkywalkInterface on Sequoia.
 #if __IO80211_TARGET != __MAC_14_4   // not a virtual on Sonoma
-    IOReturn setMacAddress(ether_addr&) override;
+    IOReturn setMacAddress(ether_addr&) ITL_PROTOCOL_OVERRIDE;
 #endif
     IOReturn getSSID(apple80211_ssid_data*) override { return unsupported("getSSID"); }
     IOReturn getCHANNEL(apple80211_channel_data*) override { return unsupported("getCHANNEL"); }
     IOReturn getBSSID(apple80211_bssid_data*) override { return unsupported("getBSSID"); }
     IOReturn getSTATE(apple80211_state_data*) override { return unsupported("getSTATE"); }
-    IOReturn getAWDL_SYNC_PARAMS(apple80211_awdl_sync_params *data) override { return readRequested(requested_AWDL_SYNC_PARAMS, data); }
-    IOReturn getAWDL_SYNC_ENABLED(apple80211_awdl_sync_enabled *data) override;
-    IOReturn getAWDL_EXTENSION_STATE_MACHINE_PARAMETERS(apple80211_awdl_extension_state_machine_parameter *data) override { return readRequested(requested_AWDL_EXTENSION_STATE_MACHINE_PARAMETERS, data); }
+    IOReturn getAWDL_SYNC_PARAMS(apple80211_awdl_sync_params *data) ITL_PROTOCOL_OVERRIDE { return readRequested(requested_AWDL_SYNC_PARAMS, data); }
+    IOReturn getAWDL_SYNC_ENABLED(apple80211_awdl_sync_enabled *data) ITL_PROTOCOL_OVERRIDE;
+    IOReturn getAWDL_EXTENSION_STATE_MACHINE_PARAMETERS(apple80211_awdl_extension_state_machine_parameter *data) ITL_PROTOCOL_OVERRIDE { return readRequested(requested_AWDL_EXTENSION_STATE_MACHINE_PARAMETERS, data); }
     IOReturn getAWDL_ELECTION_ID(apple80211_awdl_election_id *data) override { return readRequested(requested_AWDL_ELECTION_ID, data); }
     IOReturn getAWDL_ELECTION_METRIC(apple80211_awdl_election_metric *data) override { return readRequested(requested_AWDL_ELECTION_METRIC, data); }
-    IOReturn getAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE(apple80211_awdl_sync_channel_sequence *data) override { return readRequested(requested_AWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE, data); }
+    IOReturn getAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE(apple80211_awdl_sync_channel_sequence *data) ITL_PROTOCOL_OVERRIDE { return readRequested(requested_AWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE, data); }
     IOReturn getPEER_CACHE_MAXIMUM_SIZE(apple80211_peer_cache_maximum_size*) override;
     IOReturn getAWDL_MASTER_CHANNEL(apple80211_awdl_master_channel *data) override { return readRequested(requested_AWDL_MASTER_CHANNEL, data); }
     IOReturn getAWDL_SYNC_STATE(apple80211_awdl_sync_state *data) override { return nativeState.getState(data); }
     IOReturn getAWDL_ELECTION_RSSI_THRESHOLDS(apple80211_awdl_election_rssi_thresholds *data) override { return readRequested(requested_AWDL_ELECTION_RSSI_THRESHOLDS, data); }
     IOReturn getAWDL_PRESENCE_MODE(apple80211_awdl_presence_mode *data) override { return readRequested(requested_AWDL_PRESENCE_MODE, data); }
-    IOReturn getAWDL_ELECTION_PARAMS(apple80211_awdl_election_params*) override { return unsupported("getAWDL_ELECTION_PARAMS"); }
-    IOReturn getAWDL_DEVICE_CAPABILITIES(apple80211_awdl_device_capabilities*) override { return unsupported("getAWDL_DEVICE_CAPABILITIES"); }
+    IOReturn getAWDL_ELECTION_PARAMS(apple80211_awdl_election_params*) ITL_PROTOCOL_OVERRIDE { return unsupported("getAWDL_ELECTION_PARAMS"); }
+    IOReturn getAWDL_DEVICE_CAPABILITIES(apple80211_awdl_device_capabilities*) ITL_PROTOCOL_OVERRIDE { return unsupported("getAWDL_DEVICE_CAPABILITIES"); }
     IOReturn getAWDL_SECONDARY_MASTER_CHANNEL(apple80211_awdl_secondary_master_channel *data) override { return readRequested(requested_AWDL_SECONDARY_MASTER_CHANNEL, data); }
-    IOReturn getAWDL_AF_TX_MODE(apple80211_awdl_af_tx_mode *) override;
-    IOReturn getAWDL_MIN_RATE(apple80211_awdl_min_rate*) override { return unsupported("getAWDL_MIN_RATE"); }
-    IOReturn getAWDL_ENCRYPTION_TYPE(apple80211_encrypt*) override { return unsupported("getAWDL_ENCRYPTION_TYPE"); }
-    IOReturn getAWDL_TXCAL_PERIOD(apple80211_awdl_txcal_period*) override { return unsupported("getAWDL_TXCAL_PERIOD"); }
-    IOReturn getAWDL_DEV_STATS(apple80211_awdl_dev_stats*) override { return unsupported("getAWDL_DEV_STATS"); }
-    IOReturn getAWDL_DFSP_CONFIG(apple80211_awdl_dfsp_config*) override { return unsupported("getAWDL_DFSP_CONFIG"); }
-    IOReturn getAWDL_CCA(apple80211_awdl_cca*) override { return unsupported("getAWDL_CCA"); }
-    IOReturn getAWDL_AF_SECONDARY_PAYLOAD_CAPABILITIES(apple80211_awdl_cap *) override;
-    IOReturn getLLW_PARAMS(apple80211_llw_params*) override { return unsupported("getLLW_PARAMS"); }
-    IOReturn setSSID(apple80211_ssid_data*) override { return unsupported("setSSID"); }
-    IOReturn setCHANNEL(apple80211_channel_data*) override { return unsupported("setCHANNEL"); }
-    IOReturn setAWDL_SYNC_PARAMS(apple80211_awdl_sync_params *data) override { return storeRequested(requested_AWDL_SYNC_PARAMS, data, "AWDL_SYNC_PARAMS"); }
-    IOReturn setAWDL_SYNC_ENABLED(apple80211_awdl_sync_enabled *data) override;
+    IOReturn getAWDL_AF_TX_MODE(apple80211_awdl_af_tx_mode *) ITL_PROTOCOL_OVERRIDE;
+    IOReturn getAWDL_MIN_RATE(apple80211_awdl_min_rate*) ITL_PROTOCOL_OVERRIDE { return unsupported("getAWDL_MIN_RATE"); }
+    IOReturn getAWDL_ENCRYPTION_TYPE(apple80211_encrypt*) ITL_PROTOCOL_OVERRIDE { return unsupported("getAWDL_ENCRYPTION_TYPE"); }
+    IOReturn getAWDL_TXCAL_PERIOD(apple80211_awdl_txcal_period*) ITL_PROTOCOL_OVERRIDE { return unsupported("getAWDL_TXCAL_PERIOD"); }
+    IOReturn getAWDL_DEV_STATS(apple80211_awdl_dev_stats*) ITL_PROTOCOL_OVERRIDE { return unsupported("getAWDL_DEV_STATS"); }
+    IOReturn getAWDL_DFSP_CONFIG(apple80211_awdl_dfsp_config*) ITL_PROTOCOL_OVERRIDE { return unsupported("getAWDL_DFSP_CONFIG"); }
+    IOReturn getAWDL_CCA(apple80211_awdl_cca*) ITL_PROTOCOL_OVERRIDE { return unsupported("getAWDL_CCA"); }
+    IOReturn getAWDL_AF_SECONDARY_PAYLOAD_CAPABILITIES(apple80211_awdl_cap *) ITL_PROTOCOL_OVERRIDE;
+    IOReturn getLLW_PARAMS(apple80211_llw_params*) ITL_PROTOCOL_OVERRIDE;
+    IOReturn setSSID(apple80211_ssid_data*) ITL_PROTOCOL_OVERRIDE { return unsupported("setSSID"); }
+    IOReturn setCHANNEL(apple80211_channel_data*) ITL_PROTOCOL_OVERRIDE { return unsupported("setCHANNEL"); }
+    IOReturn setAWDL_SYNC_PARAMS(apple80211_awdl_sync_params *data) ITL_PROTOCOL_OVERRIDE { return storeRequested(requested_AWDL_SYNC_PARAMS, data, "AWDL_SYNC_PARAMS"); }
+    IOReturn setAWDL_SYNC_ENABLED(apple80211_awdl_sync_enabled *data) ITL_PROTOCOL_OVERRIDE;
     // Stored as before; the values are also published (ItlwmAWDLExtensionRequest), read-only: how long macOS wants the
     // chip to stay on the AWDL channel past a window after multicast, unicast and action frames, and the minimum. The
     // field order (unk1..unk4 = multicast, unicast, action, minimum) is decoded from IO80211/AppleBCMWLAN, not yet
     // checked against a live request. Nothing acts on them yet.
-    IOReturn setAWDL_EXTENSION_STATE_MACHINE_PARAMETERS(apple80211_awdl_extension_state_machine_parameter *data) override {
+    IOReturn setAWDL_EXTENSION_STATE_MACHINE_PARAMETERS(apple80211_awdl_extension_state_machine_parameter *data) ITL_PROTOCOL_OVERRIDE {
         const IOReturn result = storeRequested(requested_AWDL_EXTENSION_STATE_MACHINE_PARAMETERS, data,
                                                "AWDL_EXTENSION_STATE_MACHINE_PARAMETERS");
         if (result == kIOReturnSuccess && data) {
@@ -109,38 +130,38 @@ public:
         return result;
     }
     IOReturn setAWDL_ELECTION_ID(apple80211_awdl_election_id *data) override { return storeRequested(requested_AWDL_ELECTION_ID, data, "AWDL_ELECTION_ID"); }
-    IOReturn setAWDL_BSSID(apple80211_awdl_bssid *data) override { return storeRequested(requestedBSSID, data, "AWDL_BSSID"); }
+    IOReturn setAWDL_BSSID(apple80211_awdl_bssid *data) ITL_PROTOCOL_OVERRIDE { return storeRequested(requestedBSSID, data, "AWDL_BSSID"); }
     IOReturn setAWDL_ELECTION_METRIC(apple80211_awdl_election_metric *data) override { return storeRequested(requested_AWDL_ELECTION_METRIC, data, "AWDL_ELECTION_METRIC"); }
-    IOReturn setAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE(apple80211_awdl_sync_channel_sequence *data) override;
+    IOReturn setAWDL_SYNCHRONIZATION_CHANNEL_SEQUENCE(apple80211_awdl_sync_channel_sequence *data) ITL_PROTOCOL_OVERRIDE;
     IOReturn setAWDL_MASTER_CHANNEL(apple80211_awdl_master_channel *data) override;
     IOReturn setAWDL_SYNC_STATE(apple80211_awdl_sync_state *data) override;
     IOReturn setAWDL_ELECTION_RSSI_THRESHOLDS(apple80211_awdl_election_rssi_thresholds *data) override;   //  reads +0x10
     IOReturn setAWDL_PRESENCE_MODE(apple80211_awdl_presence_mode *data) override { return storeRequested(requested_AWDL_PRESENCE_MODE, data, "AWDL_PRESENCE_MODE"); }
-    IOReturn setPEER_CACHE_CONTROL(apple80211_peer_cache_control*) override;
+    IOReturn setPEER_CACHE_CONTROL(apple80211_peer_cache_control*) ITL_PROTOCOL_OVERRIDE;
     IOReturn setAWDL_OOB_REQUEST(apple80211_awdl_oob_request *) override;
     IOReturn setAWDL_SYNC_FRAME_TEMPLATE(apple80211_awdl_sync_frame_template *data) override;
-    IOReturn setAWDL_ELECTION_PARAMS(apple80211_awdl_election_params *) override;
+    IOReturn setAWDL_ELECTION_PARAMS(apple80211_awdl_election_params *) ITL_PROTOCOL_OVERRIDE;
     IOReturn setAWDL_PEER_TRAFFIC_REGISTRATION(apple80211_awdl_peer_traffic_registration *) override;
     IOReturn setAWDL_SECONDARY_MASTER_CHANNEL(apple80211_awdl_secondary_master_channel *data) override;
     IOReturn setAWDL_AF_TX_MODE(apple80211_awdl_af_tx_mode *) override;
     IOReturn setAWDL_MIN_RATE(apple80211_awdl_min_rate*) override { return unsupported("setAWDL_MIN_RATE"); }
-    IOReturn setAWDL_ENCRYPTION_KEYS(apple80211_key*) override { return unsupported("setAWDL_ENCRYPTION_KEYS"); }
-    IOReturn setAWDL_ENCRYPTION_TYPE(apple80211_encrypt*) override { return unsupported("setAWDL_ENCRYPTION_TYPE"); }
+    IOReturn setAWDL_ENCRYPTION_KEYS(apple80211_key*) ITL_PROTOCOL_OVERRIDE { return unsupported("setAWDL_ENCRYPTION_KEYS"); }
+    IOReturn setAWDL_ENCRYPTION_TYPE(apple80211_encrypt*) ITL_PROTOCOL_OVERRIDE { return unsupported("setAWDL_ENCRYPTION_TYPE"); }
     IOReturn setAWDL_OOB_AUTO_REQUEST(apple80211_awdl_oob_request *) override;
-    IOReturn setAWDL_TXCAL_PERIOD(apple80211_awdl_txcal_period*) override { return unsupported("setAWDL_TXCAL_PERIOD"); }
-    IOReturn setAWDL_AWDL_ADVERTISERS(awdl_peer_advert_add*) override;   // the parent macOS elected, +0x26
-    IOReturn setAWDL_DFSP_CONFIG(apple80211_awdl_dfsp_config*) override { return unsupported("setAWDL_DFSP_CONFIG"); }
-    IOReturn setAWDL_DFSP_UCSA_CONFIG(apple80211_awdl_dfsp_ucsa_config*) override { return unsupported("setAWDL_DFSP_UCSA_CONFIG"); }
-    IOReturn setCOMPANION_SKYWALK_IF_CREATE(apple80211_companion_skywalk_if_create*) override { return unsupported("setCOMPANION_SKYWALK_IF_CREATE"); }
-    IOReturn setAWDL_OOB_SEC_PAYLOAD_REQUEST(apple80211_awdl_af_sec_payload_request*) override { return unsupported("setAWDL_OOB_SEC_PAYLOAD_REQUEST"); }
-    IOReturn setLLW_PARAMS(apple80211_llw_params*) override { return unsupported("setLLW_PARAMS"); }
-    IOReturn setTX_RATE(apple80211_tx_rate*) override { return unsupported("setTX_RATE"); }
-    IOReturn setP2P_COEX_PROTECTION(apple80211_p2p_coex_protection*) override { return unsupported("setP2P_COEX_PROTECTION"); }
-    IOReturn setPSF_DWELL(apple80211_awdl_psf_dwell_params*) override { return unsupported("setPSF_DWELL"); }
+    IOReturn setAWDL_TXCAL_PERIOD(apple80211_awdl_txcal_period*) ITL_PROTOCOL_OVERRIDE { return unsupported("setAWDL_TXCAL_PERIOD"); }
+    IOReturn setAWDL_AWDL_ADVERTISERS(awdl_peer_advert_add*) ITL_PROTOCOL_OVERRIDE;   // the parent macOS elected, +0x26
+    IOReturn setAWDL_DFSP_CONFIG(apple80211_awdl_dfsp_config*) ITL_PROTOCOL_OVERRIDE { return unsupported("setAWDL_DFSP_CONFIG"); }
+    IOReturn setAWDL_DFSP_UCSA_CONFIG(apple80211_awdl_dfsp_ucsa_config*) ITL_PROTOCOL_OVERRIDE { return unsupported("setAWDL_DFSP_UCSA_CONFIG"); }
+    IOReturn setCOMPANION_SKYWALK_IF_CREATE(apple80211_companion_skywalk_if_create*) ITL_PROTOCOL_OVERRIDE;
+    IOReturn setAWDL_OOB_SEC_PAYLOAD_REQUEST(apple80211_awdl_af_sec_payload_request*) ITL_PROTOCOL_OVERRIDE { return unsupported("setAWDL_OOB_SEC_PAYLOAD_REQUEST"); }
+    IOReturn setLLW_PARAMS(apple80211_llw_params*) ITL_PROTOCOL_OVERRIDE;
+    IOReturn setTX_RATE(apple80211_tx_rate*) ITL_PROTOCOL_OVERRIDE { return unsupported("setTX_RATE"); }
+    IOReturn setP2P_COEX_PROTECTION(apple80211_p2p_coex_protection*) ITL_PROTOCOL_OVERRIDE { return unsupported("setP2P_COEX_PROTECTION"); }
+    IOReturn setPSF_DWELL(apple80211_awdl_psf_dwell_params*) ITL_PROTOCOL_OVERRIDE { return unsupported("setPSF_DWELL"); }
 #if __IO80211_TARGET != __MAC_14_4   // Sonoma's AWDL protocol has no setAWDL_CONFIG (62 methods, not 63)
-    IOReturn setAWDL_CONFIG(apple80211_awdl_config_request*) override { return unsupported("setAWDL_CONFIG"); }
+    IOReturn setAWDL_CONFIG(apple80211_awdl_config_request*) ITL_PROTOCOL_OVERRIDE { return unsupported("setAWDL_CONFIG"); }
 #endif
-    IOReturn setAWDL_RTG_PEER_STATS_CONFIG(apple80211_rtg_peer_stats_cfg*) override { return unsupported("setAWDL_RTG_PEER_STATS_CONFIG"); }
+    IOReturn setAWDL_RTG_PEER_STATS_CONFIG(apple80211_rtg_peer_stats_cfg*) ITL_PROTOCOL_OVERRIDE { return unsupported("setAWDL_RTG_PEER_STATS_CONFIG"); }
 private:
     void noteClientEvent(const char *what, IOService *client, long result, bool trace);
     static constexpr unsigned clientEventCapacity = 12;
@@ -172,7 +193,13 @@ private:
     UInt32 acceptTransmit(IOSkywalkPacket *const *, UInt32);
     // Only under the shared gate. Each frame is a copy, so no packet waits on the radio.
     // next/order: for parked frames only, the next parked frame of the same peer and when it was parked.
-    struct TransmitFrame { uint16_t length; uint16_t next; uint32_t order; uint8_t bytes[1514]; };
+    struct TransmitFrame { uint16_t length; uint16_t next; uint32_t order; uint8_t lowLatency; uint8_t bytes[1514]; };
+    IO80211Controller *ownerController = nullptr;
+    ItlLLWInterface *companionLLW = nullptr;
+    uint8_t llwParamsStorage[0x2c] = {};
+    bool llwParamsStored = false;
+    uint32_t llwParamsSets = 0, llwCreateCalls = 0, llwDestroyCalls = 0;
+    void destroyCompanionLLW();
     // itlawdltxqueue=N, 128 to 4096: frames held while the radio can't send, such as while the
     // peer is on another channel. A full queue drops, and the sender's transport reads that as loss.
     // Set once, before the frames are allocated (about 1.5 KB each).
@@ -231,11 +258,17 @@ private:
     void storeUnicastMI(const apple80211_awdl_oob_request *);
     void publishUnicastMI();
     uint8_t umiBody[0x4b0] = {};
+    size_t umiSentLength = 0;   // umiBody's length after it was taken, for rearmUnicastMI
     size_t umiLength = 0;
     uint8_t umiPeer[6] = {};
     uint64_t umiAtUS = 0;
     unsigned umiRequests = 0, umiRejected = 0, umiReplaced = 0, umiSent = 0, umiStale = 0, umiBuildFailed = 0,
         umiOnDwell = 0;
+    struct UmiStatus { uint8_t peer[6]; bool acked; };
+    static constexpr unsigned kUmiStatusQueue = 8;
+    UmiStatus umiStatusQueue[kUmiStatusQueue] = {};
+    unsigned umiStatusHead = 0, umiStatusCount = 0;   // under configurationLock
+    unsigned umiAcked = 0, umiNotAcked = 0, umiStatusPosted = 0, umiStatusDropped = 0;
     uint32_t afTxModeValue = 0;
     ItlAWDLRequestedValue<apple80211_awdl_bssid> requestedBSSID;
     ItlAWDLRequestedValue<apple80211_awdl_sync_params> requested_AWDL_SYNC_PARAMS;
@@ -282,6 +315,11 @@ private:
     bool nativeStarted = false;
     bool registrationAttempted = false;
     uint32_t managementSubmissions = 0;
+#if defined(ITL_VENTURA)
+    // Ventura: the RSSI each AWDL sender's action frames carry into IO80211 (ItlwmAWDLVenturaAFRssi).
+    ItlAWDL::PeerRssiLog afRssi{};
+    void publishAFRssi();
+#endif
     // peer-cache requests from IO80211 (sendIoctlToCachePeer), accepted only with -itlpeercache.
     bool peerCacheAccept = false;
     uint32_t peerCacheAdds = 0, peerCacheUpdates = 0, peerCacheDeletes = 0, peerCacheOther = 0, peerCacheRefused = 0;

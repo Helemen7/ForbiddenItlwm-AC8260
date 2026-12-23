@@ -76,8 +76,23 @@ enum Message : uint32_t {
     JoinAbortComplete = 214,
     LinkStatus = 216,
     LqmUpdate = 39,
-    ScanDone = 237
+    ScanDone = 237,
+    Reassoc = 73,
+    RoamDone = 80,
+    RoamStart = 137,
+    RoamPrep = 139,
+    ReassocFail = 207
 };
+
+// What WCLRoamManager checks (IO80211Family 15.7.3): the sizes, RoamPrep's address and RSSI, and the leading
+// status, 0 for success.
+struct RoamStartEvent { uint32_t status, reason, reserved; };
+struct RoamPrepEvent { uint32_t status; uint8_t bssid[6]; int16_t rssi; };
+struct ReassocEvent { uint32_t status, reason; };
+struct RoamDoneEvent { uint32_t status, reason; uint8_t reserved[0xa0]; };
+static_assert(sizeof(RoamStartEvent) == 0xc && sizeof(ReassocEvent) == 8, "WCL roam event sizes");
+static_assert(sizeof(RoamPrepEvent) == 0xc && offsetof(RoamPrepEvent, rssi) == 0xa, "WCL RoamPrep layout");
+static_assert(sizeof(RoamDoneEvent) == 0xa8, "WCL RoamDone size");
 
 struct SequoiaLqmUpdate {
     uint8_t rssiValid;

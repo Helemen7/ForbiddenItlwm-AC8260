@@ -709,6 +709,11 @@ struct ieee80211_node *ieee80211_alloc_node(struct ieee80211com *,
 		const u_int8_t *);
 struct ieee80211_node *ieee80211_dup_bss(struct ieee80211com *,
 		const u_int8_t *);
+#ifdef AIRPORT_WCL
+int ieee80211_wcl_switch_queued(struct ieee80211com *);
+void ieee80211_wcl_switch_now(struct ieee80211com *);
+void ieee80211_wcl_switch_cancel(struct ieee80211com *);
+#endif
 struct ieee80211_node *ieee80211_find_node(struct ieee80211com *,
 		const u_int8_t *);
 void ieee80211_ba_del(struct ieee80211_node *);

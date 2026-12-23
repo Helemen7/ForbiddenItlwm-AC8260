@@ -10,6 +10,7 @@
 #define AirportItlwmSkywalkInterface_hpp
 
 #include <ItlScanCursor.hpp>
+#include <ItlWclRoam.hpp>
 #ifdef AIRPORT_WCL
 #include "WCL/WCL.hpp"
 
@@ -407,7 +408,11 @@ public:
 #else
     virtual IOReturn setWCL_LEAVE_NETWORK(apple80211_leave_network *) AIRPORT_SKYWALK_OVERRIDE { return kIOReturnUnsupported; }
 #endif
+#ifdef AIRPORT_WCL
+    virtual IOReturn setWCL_REASSOC(apple80211_reassoc *) AIRPORT_SKYWALK_OVERRIDE;
+#else
     virtual IOReturn setWCL_REASSOC(apple80211_reassoc *) AIRPORT_SKYWALK_OVERRIDE { return kIOReturnUnsupported; }
+#endif
     virtual IOReturn setWCL_SET_ROAM_LOCK(apple80211_set_roam_lock *) AIRPORT_SKYWALK_OVERRIDE { return kIOReturnUnsupported; }
     virtual IOReturn setWCL_ROAM_PROFILE_CONFIG(apple80211_roam_profile_config *) AIRPORT_SKYWALK_OVERRIDE { return kIOReturnUnsupported; }
     virtual IOReturn setWCL_ROAM_PROFILE_CONFIGV1(apple80211_roam_profile_configV1 *) AIRPORT_SKYWALK_OVERRIDE { return kIOReturnUnsupported; }
@@ -468,6 +473,8 @@ public:
     void stopWCL();
     void handleWCLEvent(int, void *);
     void handleWCLLink(bool);
+    // True if the link change belongs to a roam in progress and macOS must not see it.
+    bool wclRoamTakesLink(bool up);
     // Called from the controller's 1 s watchdog: posts the link's RSSI to WCL every few seconds.
     void wclPostLinkQuality();
     bool wclLqmPostAllowed(int32_t rssi);
@@ -494,6 +501,20 @@ private:
     void resumeWCLJoin();
     IOReturn abortWCLJoin();
     IOReturn leaveWCLNetwork();
+    // The access point change macOS asks for with WCL_REASSOC (ItlWclRoam.hpp).
+    static void wclRoamTimer(OSObject *, IOTimerEventSource *);
+    IOReturn beginWCLRoam(const void *);
+    void stepWCLRoam();
+    void setWCLRoamScan(const uint8_t *channels);
+    void finishWCLRoamScan();
+    IOReturn takeWCLRoamLink(bool up);
+    void abandonWCLRoam(bool penalty, const char *why);
+    void closeWCLRoam();
+    void publishWCLRoam(const char *last);
+    AirportWCL::Roam wclRoam;
+    IOTimerEventSource *roamTimer = nullptr;
+    uint32_t wclRoamBeganMs = 0;
+    uint8_t wclRoamBssInfo[sizeof(AirportWCL::BeaconMetadata) + 0x800] = {};
     void finishWCLScan(IOReturn);
     void finishWCLJoin(uint16_t, uint16_t, IOReturn);
     void publishWCLBeacon(const ieee80211_node *, const uint8_t *, size_t);

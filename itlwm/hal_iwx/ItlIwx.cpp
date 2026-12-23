@@ -9253,19 +9253,48 @@ bool itlAWDLExecPlan(uint8_t *out)
 // itlAWDLAwStartFollowing: 1 when the last AW start synced to a peer, 0 when the driver was its own master
 // (AirportItlwmV2.cpp posts the role as event 46).
 volatile uint32_t itlAWDLAwStartFollowing;
+// The AW clock and channels of a backend that has no scheduler here (hal_iwm), handed over without tearing: the version is
+// even and unchanged across a copy. nullptr stops the events.
+static ItlAWDL::ExternalAw awdlExtAw;
+static bool awdlExtAwValid;
+static volatile uint32_t awdlExtAwVersion;
+static uint8_t awdlExtAwPlan[16];
+static bool awdlExtAwOpen;
+void itlAWDLSetExternalAw(const ItlAWDL::ExternalAw *aw)
+{
+    ++awdlExtAwVersion;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    awdlExtAwValid = aw != nullptr;
+    if (aw)
+        awdlExtAw = *aw;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    ++awdlExtAwVersion;
+}
+static bool awdlReadExternalAw(ItlAWDL::ExternalAw *aw)
+{
+    const uint32_t before = awdlExtAwVersion;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    const bool valid = awdlExtAwValid;
+    *aw = awdlExtAw;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    return valid && !(before & 1) && before == awdlExtAwVersion && aw->clock.eawUS;
+}
 bool itlAWDLAwStart(uint8_t *out, uint64_t *nextInUS)
 {
     if (nextInUS)
         *nextInUS = 100000;
     const bool scheduled = awdlSchedHandle && !awdlSchedHandleOff && awdlSchedHandleAdded &&
         awdlSchedHandleGen == awdlCoexGeneration && awdlSchedSp && !awdlSchedSpOff;
-    if (!out || !nextInUS || !awdlSchedAwStart || !scheduled ||
-        !itlAWDLSyncOn || !awdlCoexMultiActive || !awdlCoexAddrKnown || !awdlSchedSpStation ||
-        awdlCoexChannel > 0xff || awdlSchedSpStation > 0xff) {
+    ItlAWDL::ExternalAw ext;
+    const bool external = awdlReadExternalAw(&ext);
+    if (!out || !nextInUS || !itlAWDLSyncOn ||
+        (!external && (!awdlSchedAwStart || !scheduled ||
+                       !awdlCoexMultiActive || !awdlCoexAddrKnown || !awdlSchedSpStation ||
+                       awdlCoexChannel > 0xff || awdlSchedSpStation > 0xff))) {
         ++awdlSchedAwStartRefused;
         return false;
     }
-    const ItlAWDL::Clock c = awdlSchedPlanClockNow;
+    const ItlAWDL::Clock c = external ? ext.clock : awdlSchedPlanClockNow;
     const uint64_t now = awdlUptimeUS();
     const uint32_t eaw = ItlAWDL::clockEawAt(c, now, nullptr);
     const uint64_t start = ItlAWDL::clockEawStart(c, eaw);
@@ -9281,10 +9310,10 @@ bool itlAWDLAwStart(uint8_t *out, uint64_t *nextInUS)
     const uint16_t seq = uint16_t(eaw * 4);
     out[0] = uint8_t(seq);
     out[1] = uint8_t(seq >> 8);
-    const bool following = awdlSchedClock && awdlSchedElectionNow.following;
+    const bool following = external ? ext.following : awdlSchedClock && awdlSchedElectionNow.following;
     itlAWDLAwStartFollowing = following ? 1 : 0;
-    memcpy(out + 0x08, following ? awdlSchedElectionNow.sync : awdlCoexAddr, 6);     // Master
-    memcpy(out + 0x0e, following ? awdlSchedElectionNow.master : awdlCoexAddr, 6);   // TopMaster
+    memcpy(out + 0x08, external ? ext.sync : following ? awdlSchedElectionNow.sync : awdlCoexAddr, 6);       // Master
+    memcpy(out + 0x0e, external ? ext.master : following ? awdlSchedElectionNow.master : awdlCoexAddr, 6);   // TopMaster
     const uint32_t ts = uint32_t(start);
     out[0x14] = uint8_t(ts >> 24);
     out[0x15] = uint8_t(ts >> 16);
@@ -9292,14 +9321,25 @@ bool itlAWDLAwStart(uint8_t *out, uint64_t *nextInUS)
     out[0x17] = uint8_t(ts);
     // macOS's own entry for this slot (0 stays 0), with its band bit, as sanityCheckAWStart expects; not the
     // channel the radio is on (the station's in 0 and Wi-Fi slots).
-    const uint32_t ch = awdlSchedPlanLast[eaw % 16];
+    // For an external backend see externalAwChannel.
+    if (external) {
+        uint8_t plan[16];
+        const uint32_t before = itlAWDLPlanVersion;
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        memcpy(plan, itlAWDLPlanChannels, sizeof(plan));
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        if (before && !(before & 1) && before == itlAWDLPlanVersion)
+            memcpy(awdlExtAwPlan, plan, sizeof(plan));
+    }
+    const uint32_t ch = external ? ItlAWDL::externalAwChannel(ext, awdlExtAwPlan, eaw) : awdlSchedPlanLast[eaw % 16];
     const uint32_t flags = !ch ? 0 : 0x2 /* 20 MHz */ | (ch <= 14 ? 0x8u /* 2.4 GHz */ : 0x10u /* 5 GHz */);
     const uint32_t version = 1;
     memcpy(out + 0x18, &version, 4);
     memcpy(out + 0x1c, &ch, 4);
     memcpy(out + 0x20, &flags, 4);
     ++awdlSchedAwStartServed;
-    if (awdlSchedAwEnd) {
+    awdlExtAwOpen = external;
+    if (awdlSchedAwEnd || external) {
         awdlSchedAwOpen = true;
         awdlSchedAwOpenEaw = eaw;
         awdlSchedAwOpenClock = c;
@@ -9317,7 +9357,7 @@ bool itlAWDLAwStart(uint8_t *out, uint64_t *nextInUS)
 // false = nothing to close yet (no open AW, or it hasn't ended). Called just before itlAWDLAwStart at each boundary.
 bool itlAWDLAwEnd(uint8_t *out, size_t length)
 {
-    if (!out || length < 40 || !awdlSchedAwEnd || !awdlSchedAwOpen)
+    if (!out || length < 40 || (!awdlSchedAwEnd && !awdlExtAwOpen) || !awdlSchedAwOpen)
         return false;
     const uint64_t now = awdlUptimeUS();
     const ItlAWDL::Clock c = awdlSchedAwOpenClock;
@@ -9326,10 +9366,12 @@ bool itlAWDLAwEnd(uint8_t *out, size_t length)
         return false;
     if (now - end > 20000)
         ++awdlSchedAwEndLate;               // the timer fired more than 20 ms after the AW ended
-    const ItlAWDL::Clock cur = awdlSchedPlanClockNow;
+    ItlAWDL::ExternalAw ext;
+    const bool external = awdlExtAwOpen && awdlReadExternalAw(&ext);
+    const ItlAWDL::Clock cur = external ? ext.clock : awdlSchedPlanClockNow;
     if (c.anchorEndUS != cur.anchorEndUS || c.anchorEaw != cur.anchorEaw || c.eawUS != cur.eawUS)
         ++awdlSchedAwEndClockMoved;         // the follower changed clocks while this AW was open
-    if (awdlSchedSpStation) {
+    if (external ? ext.stationChannel != 0 : awdlSchedSpStation != 0) {
         if (!awdlSchedAwEndBcnSince)
             awdlSchedAwEndBcnSince = now;
     } else {

@@ -1040,11 +1040,15 @@ iwm_rx_pkt(struct iwm_softc *sc, struct iwm_rx_data *data, struct mbuf_list *ml)
     mbuf_t m0, m = NULL;
     const size_t minsz = sizeof(pkt->len_n_flags) + sizeof(pkt->hdr);
     int qid, idx, code;
+    bool dropFrames = false;
     
     //    bus_dmamap_sync(sc->sc_dmat, data->map, 0, IWM_RBUF_SIZE,
     //        BUS_DMASYNC_POSTREAD);
     if (!bus_dmamap_read(data->map, data->m, IWM_RBUF_SIZE)) {
         ifp->netStat->inputErrors++;
+#ifdef AIRPORT_VTD
+        ++sc->sc_rx_buf_errors;
+#endif
         return;
     }
     m0 = data->m;
@@ -1065,8 +1069,13 @@ iwm_rx_pkt(struct iwm_softc *sc, struct iwm_rx_data *data, struct mbuf_list *ml)
         if (code == IWM_REPLY_RX_MPDU_CMD && ++nmpdu == 1) {
             /* Take mbuf m0 off the RX ring. */
             if (iwm_rx_addbuf(sc, IWM_RBUF_SIZE, sc->rxq.cur)) {
+                // The buffer stays on the ring, so no frame in it may leave. Keep walking it: command
+                // answers and notifications may follow the frame.
                 ifp->netStat->inputErrors++;
-                break;
+                dropFrames = true;
+#ifdef AIRPORT_VTD
+                ++sc->sc_rx_buf_errors;
+#endif
             }
             
 //            KASSERT(data->m != m0, "data->m != m0");
@@ -1079,6 +1088,8 @@ iwm_rx_pkt(struct iwm_softc *sc, struct iwm_rx_data *data, struct mbuf_list *ml)
                 break;
                 
             case IWM_REPLY_RX_MPDU_CMD: {
+                if (dropFrames)
+                    break;
                 // This notification's own payload length (checked above against the buffer), not the
                 // space left in the buffer (security audit N04).
                 size_t maxlen = iwm_rx_packet_payload_len(pkt);
@@ -1107,9 +1118,8 @@ iwm_rx_pkt(struct iwm_softc *sc, struct iwm_rx_data *data, struct mbuf_list *ml)
                     mbuf_copym(m0, 0, MBUF_COPYALL, MBUF_DONTWAIT, &m);
                     //                m = m_copym(m0, 0, M_COPYALL, M_DONTWAIT);
                     if (m == NULL) {
+                        // Lose this frame only; m0 is freed after the walk.
                         ifp->netStat->inputErrors++;
-                        mbuf_freem(m0);
-                        m0 = NULL;
                         break;
                     }
                     mbuf_adj(m, offset);

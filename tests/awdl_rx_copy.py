@@ -8,6 +8,7 @@ ns={'__file__':str(root/'tests/awdl_pool_lease.py')};exec(setup,ns)
 program=ns['program'].split('int main()')[0]
 program='#include <AWDLDataFrame.hpp>\n'+program
 program=program.replace('kIOReturnUnsupported=1','kIOReturnUnsupported=1,kIOReturnNotReady=2')
+program=program.replace('*packetQueues[3]={&queue,&queue,&queue}','*packetQueues[4]={&queue,&queue,&queue,&queue}')
 program=program.replace('bytes[56]','bytes[2048]').replace('!allocated','allocated==returned')
 program=program.replace('++allocated;*p=&packet','packet={};++allocated;*p=&packet')
 program=program.replace('!returned','returned+1==allocated')
@@ -24,7 +25,12 @@ static IOReturn itlRxEnqueue(void *q,ItlSkywalkPacketView *const *p,unsigned n,u
     if(!enqueueResult) enqueued=*p;
     return enqueueResult;
 }
+static unsigned llwTouches=0;
+#define IOLog(...) ((void)0)
+static void itlAWDLTouchLlwTraffic() { ++llwTouches; }
+struct ItlLLWInterface { bool accept=true;unsigned frames=0; bool deliverDataFrame(const ItlAWDL::DataFrameView&) { ++frames;return accept; } };
 struct ItlAWDLInterface:Owner {
+    ItlLLWInterface *companionLLW=nullptr;
     bool dataCopyProbeEnabled=true,nativeStarted=true;
     unsigned dataCopyAttempts=0,dataCopySuccess=0,dataDelivered=0,dataDeliverFailed=0;
     bool dataDeliverEnabled=false;

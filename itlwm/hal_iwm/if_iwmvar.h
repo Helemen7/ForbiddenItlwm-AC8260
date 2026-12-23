@@ -285,6 +285,7 @@ struct iwm_tx_data {
 #ifdef AIRPORT_VTD
     bool commandPending;
     bool commandWaiting;
+    uint32_t commandCode;
 #endif
     bus_dmamap_t    map;
     bus_addr_t    cmd_paddr;
@@ -629,6 +630,16 @@ struct iwm_softc {
 	struct iwm_rx_ring rxq;
 	int qfullmsk;
     int cmdqid;
+#ifdef AIRPORT_VTD
+    /* Host commands whose answer never arrived, and sends refused on a full ring. */
+    uint32_t sc_cmd_lost;
+    uint32_t sc_cmd_lost_code;
+    int sc_cmd_lost_idx;
+    uint32_t sc_cmd_refused;
+    uint32_t sc_cmd_restarts;
+    int sc_cmd_restart_generation;
+    uint32_t sc_rx_buf_errors;
+#endif
     
     uint8_t sc_mgmt_last_antenna_idx;
     uint8_t sc_tx_ant;

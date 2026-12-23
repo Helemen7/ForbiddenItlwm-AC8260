@@ -95,6 +95,15 @@ inline bool isAwdlCoexEnabled(bool optInFlag, bool iwmOffFlag, bool globalAwdlOf
 
 // Self-heals a wedged P2P_DEVICE Time Event if firmware drops or never delivers HOST_EVENT_END.
 // Default 1.0 s exceeds max_delay (500 TU ~= 512 ms) + max duration (100 TU ~= 102 ms).
+// Firmware answers host commands in ring order (Linux iwl_pcie_cmdq_reclaim relies on it), so an
+// answer for `acked` proves every slot sent before it was consumed. `cur` is the next slot to fill,
+// hence also the oldest one that can still be outstanding.
+constexpr bool commandSentBefore(int slot, int acked, int cur, int ringCount)
+{
+    return slot != acked &&
+           (acked - slot + ringCount) % ringCount <= (acked - cur + ringCount) % ringCount;
+}
+
 inline bool isTeStuck(bool teActive, uint64_t teStartedUS, uint64_t nowUS,
                       uint64_t maxDurationUS = 1000000ULL)
 {
@@ -145,6 +154,39 @@ inline uint8_t selectAwdlChannel(uint8_t requested, bool band5GHzSupported)
     if (band5GHzSupported && (requested == 44 || requested == 149))
         return requested;
     return band5GHzSupported ? 149 : 6;
+}
+
+// While a real-time session runs (Sidecar, Continuity Camera), macOS and the peer spend most of the 16 schedule
+// entries on the Wi-Fi channel they share, so the one AWDL radio has to be there too instead of on its home channel.
+// Discovery and idle plans name the Wi-Fi channel in at most 6 entries; the real-time one names it in 12.
+constexpr unsigned kAwdlFollowMinSlots = 8;
+constexpr uint64_t kAwdlFollowSilenceUS = 2000000ULL;  // nothing heard there for this long: look on the home channel
+constexpr uint64_t kAwdlFollowHomeUS = 500000ULL;      // and stay there this long before trying again
+struct AwdlFollow {
+    uint64_t arrivedUS;
+    uint64_t homeUntilUS;
+};
+
+// The channel the AWDL radio should be on now. `station` is the associated Wi-Fi channel (0: none), so a radar
+// channel is only ever returned while an access point is in charge of it.
+inline uint8_t followStationChannel(AwdlFollow &f, uint8_t home, uint8_t current, uint8_t station,
+                                    unsigned stationSlots, uint64_t nowUS, uint64_t lastPeerUS)
+{
+    if (home < 36 || station < 36 || station == home || stationSlots < kAwdlFollowMinSlots) {
+        f = AwdlFollow {};
+        return home;
+    }
+    if (current == station) {
+        const uint64_t aliveUS = lastPeerUS > f.arrivedUS ? lastPeerUS : f.arrivedUS;
+        if (nowUS < aliveUS || nowUS - aliveUS < kAwdlFollowSilenceUS)
+            return station;
+        f.homeUntilUS = nowUS + kAwdlFollowHomeUS;
+        return home;
+    }
+    if (nowUS < f.homeUntilUS)
+        return home;
+    f.arrivedUS = nowUS;
+    return station;
 }
 
 // VHT 80 MHz primary-channel position (matches IWM_PHY_VHT_CTRL_POS_*) for 5 GHz AWDL social

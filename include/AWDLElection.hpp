@@ -120,6 +120,25 @@ inline uint64_t clockEawStart(const Clock &c, uint32_t eaw) {
     return uint64_t(int64_t(c.anchorEndUS) + steps * int64_t(c.eawUS));
 }
 
+// What the AW start and end events (itlAWDLAwStart, itlAWDLAwEnd) need from a backend without the iwx scheduler.
+struct ExternalAw {
+    Clock clock;
+    uint8_t sync[6], master[6];
+    bool following;
+    uint8_t radioChannel;       // the one AWDL channel this radio uses
+    uint8_t stationChannel;     // 0 = not associated
+    bool peerKnown;             // peerChannels came from a peer heard recently
+    uint8_t peerChannels[16];
+};
+
+// The channel an AW start names. IO80211 sends a unicast MI only in an AW whose channel is also the peer's
+// (handleUmiTimer), so where the peer's sequence is on the radio's channel the event names that one, which is where the
+// radio is. Everywhere else it names macOS's own entry, which sanityCheckAWStart expects.
+inline uint8_t externalAwChannel(const ExternalAw &aw, const uint8_t plan[16], uint32_t eaw) {
+    const unsigned slot = eaw % 16;
+    return aw.peerKnown && aw.radioChannel && aw.peerChannels[slot] == aw.radioChannel ? aw.radioChannel : plan[slot];
+}
+
 // How far clock `b` puts each extended AW from where clock `a` puts the same one (b minus a, in us). A clock
 // re-anchored on a newer sync frame from the same master moves only by the drift between them (microseconds);
 // a different master or numbering moves it by whole windows.

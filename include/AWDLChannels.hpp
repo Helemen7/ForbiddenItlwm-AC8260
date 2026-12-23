@@ -13,12 +13,22 @@ inline bool fixedScheduleChannel(uint8_t channel) {
     return false;
 }
 
+// A channel our own frames may name: the ones above, plus the radar (DFS) channels, which the caller may use only
+// while Wi-Fi is associated on that same channel (the access point does the radar detection). See
+// ItlIwmAC8260::followStationChannel.
+inline bool ownScheduleChannel(uint8_t channel) {
+    return fixedScheduleChannel(channel) ||
+        (((channel >= 52 && channel <= 64) || (channel >= 100 && channel <= 144)) && channel % 4 == 0);
+}
+
 // The 20 MHz global operating class for such a channel (IEEE 802.11 Annex E, table E-4); 0 if not listed.
 // A captured peer encodes channel 6 as 81, and 149 as 124.
 inline uint8_t globalOperatingClass20(uint8_t channel) {
-    if (!fixedScheduleChannel(channel)) return 0;
+    if (!ownScheduleChannel(channel)) return 0;
     if (channel <= 13) return 81;
     if (channel <= 48) return 115;
+    if (channel <= 64) return 118;
+    if (channel <= 144) return 121;
     if (channel <= 161) return 124;
     return 125;
 }

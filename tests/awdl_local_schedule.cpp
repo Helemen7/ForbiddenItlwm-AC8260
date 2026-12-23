@@ -17,12 +17,18 @@ int main()
         for(unsigned i=0;i<16;++i) assert(out[39+2*i]==0x1b && out[40+2*i]==36);
         five.nextChannel=five.masterChannel=1; assert(buildLocalFixedSchedule(five,0,0,0,out,73,&n)==BuildResult::Ready);
         for(unsigned i=0;i<16;++i) assert(out[39+2*i]==0x2b && out[40+2*i]==1);
-        for (uint8_t bad : {0, 14, 40+2, 52, 100, 144, 169}) {
+        // A radar channel, for the time AWDL follows Wi-Fi there (followStationChannel).
+        for (uint8_t dfs : {52, 100, 144}) {
+            five.nextChannel=five.masterChannel=dfs; assert(buildLocalFixedSchedule(five,0,0,0,out,73,&n)==BuildResult::Ready);
+            for(unsigned i=0;i<16;++i) assert(out[39+2*i]==0x1b && out[40+2*i]==dfs);
+        }
+        for (uint8_t bad : {0, 14, 40+2, 68, 102, 148, 169}) {
             five.nextChannel=five.masterChannel=bad; assert(buildLocalFixedSchedule(five,0,0,0,out,73,&n)==BuildResult::Invalid);
         }
         assert(globalOperatingClass20(6)==81 && globalOperatingClass20(36)==115 && globalOperatingClass20(48)==115 &&
                globalOperatingClass20(149)==124 && globalOperatingClass20(161)==124 && globalOperatingClass20(165)==125 &&
-               globalOperatingClass20(52)==0);
+               globalOperatingClass20(52)==118 && globalOperatingClass20(100)==121 && globalOperatingClass20(50)==0 &&
+               ownScheduleChannel(100) && !fixedScheduleChannel(100) && !ownScheduleChannel(102));
     }
     SyncPrefix p = {6,6,0,0,16,110,0x1000,16,16,0,3,3,3,3,{2,1,2,3,4,5}};
     const uint64_t epoch=7000000;

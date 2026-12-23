@@ -319,6 +319,8 @@ public:
                                    const void *, uint32_t *);
     void    iwm_free_resp(struct iwm_softc *, struct iwm_host_cmd *);
     void    iwm_cmd_done(struct iwm_softc *, int, int, int);
+    void    iwm_cmd_slot_free(struct iwm_softc *, struct iwm_tx_ring *, int);
+    void    iwm_cmd_publish_diag(struct iwm_softc *);
     void    iwm_update_sched(struct iwm_softc *, int, int, uint8_t, uint16_t);
     void    iwm_reset_sched(struct iwm_softc *, int, int, uint8_t);
     const struct iwl_rs_rate_info *iwm_tx_fill_cmd(struct iwm_softc *, struct iwm_node *,
@@ -470,7 +472,7 @@ public:
     void   iwm_awdl_drain_tx(struct iwm_softc *, uint64_t, bool);
     void   iwm_awdl_kick_reply_te(struct iwm_softc *, uint64_t, bool isData = false);
     void   iwm_awdl_update_election(struct iwm_softc *, uint64_t);
-    void   iwm_awdl_tx_complete(struct iwm_softc *, bool, int, bool);
+    void   iwm_awdl_tx_complete(struct iwm_softc *, bool, int, bool, uint32_t status);
     void   iwm_awdl_on_tx_done(struct iwm_softc *);
     void   iwm_awdl_publish_diag(struct iwm_softc *);
     

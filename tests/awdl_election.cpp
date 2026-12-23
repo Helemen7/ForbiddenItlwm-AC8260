@@ -40,7 +40,23 @@ static ElectionView view(const uint8_t *master, const uint8_t *sync, uint32_t co
     return v;
 }
 
+// The channel an AW start names for a backend with one radio channel (hal_iwm).
+static void externalAw() {
+    uint8_t plan[16] = {149, 149, 149, 0, 0, 0, 0, 0, 6, 149, 149};
+    ItlAWDL::ExternalAw aw{};
+    aw.radioChannel = 44;
+    const uint8_t peer[16] = {149, 44, 44, 0, 44, 0, 0, 0, 6, 44};
+    for (unsigned i = 0; i < 16; ++i) aw.peerChannels[i] = peer[i];
+    assert(ItlAWDL::externalAwChannel(aw, plan, 1) == 149);   // no peer: macOS's entry
+    aw.peerKnown = true;
+    assert(ItlAWDL::externalAwChannel(aw, plan, 0) == 149);   // the peer is elsewhere
+    assert(ItlAWDL::externalAwChannel(aw, plan, 1) == 44);    // the peer is on the radio's channel
+    assert(ItlAWDL::externalAwChannel(aw, plan, 16 + 4) == 44);
+    assert(ItlAWDL::externalAwChannel(aw, plan, 3) == 0);
+    assert(ItlAWDL::externalAwChannel(aw, plan, 8) == 6);
+}
 int main() {
+    externalAw();
     const uint8_t self[6] = {0x02, 0, 0, 0, 0x11, 0x11};
     const uint8_t phone[6] = {0x02, 0, 0, 0, 0x22, 0x22};
     const uint8_t pad[6] = {0x02, 0, 0, 0, 0x33, 0x33};

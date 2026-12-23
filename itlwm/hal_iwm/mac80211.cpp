@@ -1374,7 +1374,7 @@ iwm_rx_tx_cmd_single(struct iwm_softc *sc, struct iwm_tx_resp *tx_resp,
             if (sc->sc_awdl.enabled &&
                 (qid == IWM_DQA_P2P_DEVICE_QUEUE || qid == IWM_AUX_QUEUE) &&
                 txd->in == NULL) {
-                iwm_awdl_tx_complete(sc, acked, ring->tail, isLast);
+                iwm_awdl_tx_complete(sc, acked, ring->tail, isLast, status & IWM_TX_STATUS_MSK);
                 iwm_reset_sched(sc, ring->qid, ring->tail, IWM_AWDL_STA_ID);
                 iwm_txd_done(sc, txd);
                 ring->queued--;
