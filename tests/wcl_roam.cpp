@@ -123,6 +123,35 @@ static void givesUp()
     assert(late.tick(0x10, kScanning) == Step::None);
 }
 
+static void regains()
+{
+    Roam r;
+    const Roam::Net authenticating = {}, associated = {false, false, false, false, false, true};
+    assert(r.regain(1000) && r.switching() && r.regaining() && r.refused(1001) && !r.regain(1001));
+    r.linkHeld = true;
+    assert(r.tick(1100, authenticating) == Step::None && r.tick(1200, associated) == Step::None);
+    assert(!r.arrived(kOld, 1300) && !r.active() && !r.linkHeld && r.regained == 1 && r.returned == 0);
+    assert(!r.refused(1301));                                   // macOS may still ask for a move
+    assert(!r.regain(1000 + Roam::kRegainAgainMs - 1) && r.regain(1000 + Roam::kRegainAgainMs));
+}
+
+static void regainScansOnceThenGivesUp()
+{
+    Roam r;
+    const Roam::Net authenticating = {};
+    assert(r.regain(0));
+    r.linkHeld = true;
+    assert(r.tick(Roam::kRegainScanMs - 1, authenticating) == Step::None);
+    assert(r.tick(Roam::kRegainScanMs, authenticating) == Step::GoBack && r.regaining());
+    assert(r.tick(Roam::kRegainScanMs + 100, authenticating) == Step::None);
+    assert(r.tick(Roam::kRegainLimitMs - 1, kSearching) == Step::None);
+    assert(r.tick(Roam::kRegainLimitMs, kSearching) == Step::GiveUp);
+    assert(r.tick(10, kDown) == Step::GiveUp);
+    Roam ignored;                                               // net80211 kept the link
+    assert(ignored.regain(0) && ignored.tick(Roam::kRegainQuietMs - 1, authenticating) == Step::None);
+    assert(ignored.tick(Roam::kRegainQuietMs, authenticating) == Step::Fail);
+}
+
 int main()
 {
     decode();
@@ -133,6 +162,8 @@ int main()
     comesBack(kSearching, 5);
     comesBack(kOnTarget, Roam::kSwitchLimitMs);
     givesUp();
-    std::puts("WCL roam (request decoding, scan, switch, way back, back-off): passed");
+    regains();
+    regainScansOnceThenGivesUp();
+    std::puts("WCL roam (request decoding, scan, switch, way back, back-off, lost link): passed");
     return 0;
 }

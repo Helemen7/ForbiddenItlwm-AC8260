@@ -3068,6 +3068,10 @@ ieee80211_recv_deauth(struct ieee80211com *ic, mbuf_t m,
 
     XYLog("Deauth received, reason %d\n", reason);
     ic->ic_deauth_reason = reason;
+#ifdef AIRPORT_WCL
+    ic->ic_wcl_loss = IEEE80211_FC0_SUBTYPE_DEAUTH;
+    ic->ic_wcl_loss_reason = reason;
+#endif
     if (ic->ic_event_handler) {
         (*ic->ic_event_handler)(ic, IEEE80211_EVT_STA_DEAUTH, NULL);
     }
@@ -3133,6 +3137,10 @@ ieee80211_recv_disassoc(struct ieee80211com *ic, mbuf_t m,
     reason = LE_READ_2(frm);
     
     XYLog("Disassoc received, reason %d\n", reason);
+#ifdef AIRPORT_WCL
+    ic->ic_wcl_loss = IEEE80211_FC0_SUBTYPE_DISASSOC;
+    ic->ic_wcl_loss_reason = reason;
+#endif
     
     ic->ic_stats.is_rx_disassoc++;
     switch (ic->ic_opmode) {

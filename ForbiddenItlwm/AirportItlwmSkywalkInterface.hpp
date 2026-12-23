@@ -511,6 +511,9 @@ private:
     void abandonWCLRoam(bool penalty, const char *why);
     void closeWCLRoam();
     void publishWCLRoam(const char *last);
+    // Joins the same access point again after it dropped the Mac, before macOS is told.
+    IOReturn beginWCLRegain();
+    void publishWCLLinkLoss(const char *last);
     AirportWCL::Roam wclRoam;
     IOTimerEventSource *roamTimer = nullptr;
     uint32_t wclRoamBeganMs = 0;

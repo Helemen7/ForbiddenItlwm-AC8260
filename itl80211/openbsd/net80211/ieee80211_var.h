@@ -460,6 +460,8 @@ struct ieee80211com {
     uint32_t ic_wcl_scan_away_time_ms;
     /* The background scan in progress ends in the access point change macOS asked for (WCL_REASSOC). */
     bool ic_wcl_roam;
+    u_int8_t ic_wcl_loss;           /* what ended the last link: 0, or the subtype of the AP's frame */
+    u_int16_t ic_wcl_loss_reason;   /* and that frame's reason code */
     uint64_t ic_wcl_tx_packets[4];
     uint64_t ic_wcl_rx_packets[4];
 #endif

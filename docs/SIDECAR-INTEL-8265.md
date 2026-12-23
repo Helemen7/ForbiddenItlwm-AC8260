@@ -18,21 +18,27 @@ SIP enabled, no root patches. Only the Sequoia target was built. Tahoe, Sonoma a
   router's. Block Ack is declined for AWDL peers.
 - The firmware command ring recovers when an answer is lost, and restarts the firmware if it is full.
 - `WCL_REASSOC`: macOS's request to move Wi-Fi to the peer's channel when Sidecar starts (`include/ItlWclRoam.hpp`).
+- When the access point drops the Mac, the driver joins it again before telling macOS, so the AWDL radio stays on the
+  Wi-Fi channel. macOS sees the link go down only if that fails within 5 seconds, or on a second loss within
+  30 seconds. It doesn't apply to 802.1X networks.
 
 ## State
 
-- Sidecar connects and streams. The longest session so far was about 12 minutes.
-- Not solved: if Wi-Fi drops during a session, the AWDL radio goes back to its home channel while macOS and the iPad
-  stay on the Wi-Fi channel. The session then ends with "The device timed out" after about 8 seconds.
+- Sidecar connects and streams. The longest session so far was about 50 minutes.
+- That session was interrupted about 15 seconds after another program (`system_profiler`) started a full Wi-Fi scan,
+  and macOS reconnected it by itself in about 8 seconds. The scan is the likely cause, not a proven one.
+- Joining again after a lost link passes its host test (`tests/wcl_roam.cpp`) but has never run on hardware: Wi-Fi
+  hasn't dropped since it was added. Before it, a drop ended the session with "The device timed out".
 - `WCL_REASSOC` passes its host test (`tests/wcl_roam.cpp`) but has never run on hardware: in every session that
   worked, the Mac was already on the iPad's channel. It doesn't support 802.1X networks.
 - On the test laptop the Intel UHD 620 froze twice during Sidecar. The driver isn't in the backtraces.
-  `forceRenderStandby=0` (WhateverGreen) is being tried against it; one session is too little to call it a fix.
+  `forceRenderStandby=0` (WhateverGreen) is being tried against it; it hasn't frozen since, in about an hour of streaming, which is
+  too little to call it a fix.
 
 ## Reading the state
 
 No root needed:
 
 ```
-ioreg -l -w0 | grep -E 'ItlIwmAWDLFollow|ItlIwmAWDLState|ItlIwmCommandRing|ItlwmWCLRoam'
+ioreg -l -w0 | grep -E 'ItlIwmAWDLFollow|ItlIwmAWDLState|ItlIwmCommandRing|ItlwmWCLRoam|ItlwmLinkLoss'
 ```

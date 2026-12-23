@@ -27,6 +27,8 @@ initWithController(IOEthernetController *controller, IOWorkLoop *workloop, IOCom
     auto ic = get80211Controller();
     ic->ic_wcl_scan_away_time_ms = 0;
     ic->ic_wcl_roam = false;
+    ic->ic_wcl_loss = 0;
+    ic->ic_wcl_loss_reason = 0;
     bzero(ic->ic_wcl_tx_packets, sizeof(ic->ic_wcl_tx_packets));
     bzero(ic->ic_wcl_rx_packets, sizeof(ic->ic_wcl_rx_packets));
 #endif
